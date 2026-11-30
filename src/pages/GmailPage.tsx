@@ -330,7 +330,7 @@ export function GmailPage({ activeSession, accessToken }: GmailPageProps) {
               Connect Gmail Support Mail
             </h1>
             <p className="text-sm text-neutral-600 max-w-lg mx-auto leading-relaxed">
-              Sign in with Google to read incoming IT support tickets, reply to employees, and email remote session invitations directly from Vetiva Virtual Remote Desk. Tokens remain strictly in memory for this session.
+              Sign in with Google to read incoming IT support tickets, reply to employees, and email remote session invitations directly from Vetiva Helpdesk. Tokens remain strictly in memory for this session.
             </p>
           </div>
           <div className="flex justify-center pt-1">

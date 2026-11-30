@@ -143,7 +143,7 @@ export function SignInModal({ open, onClose }: SignInModalProps) {
               Vetiva Corporate Sign In
             </h2>
             <p className="text-xs text-neutral-500">
-              Virtual Remote Desk Authentication
+              Vetiva Helpdesk Authentication
             </p>
           </div>
         </div>

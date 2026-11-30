@@ -121,7 +121,7 @@ export function LandingPage({
 
   const handleCopyInvite = async () => {
     if (!activeSession) return;
-    const text = `Vetiva Virtual Remote Desk\nSession ID: ${formatSessionCode(activeSession.sessionCode)}\nAccess Code: ${accessToken || '(see host screen)'}`;
+    const text = `Vetiva Helpdesk\nSession ID: ${formatSessionCode(activeSession.sessionCode)}\nAccess Code: ${accessToken || '(see host screen)'}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -138,7 +138,7 @@ export function LandingPage({
       <div className="mb-8 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-neutral-900">
-            Vetiva Virtual Remote Desk
+            Vetiva Helpdesk
           </h1>
           <p className="mt-1.5 text-sm text-neutral-600 max-w-2xl">
             Encrypted remote support and screen sharing for Vetiva Capital Management Limited. Every session requires explicit employee approval.

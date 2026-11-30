@@ -44,7 +44,7 @@ export class ErrorBoundary extends React.Component<
           <Card className="max-w-lg w-full p-6 text-center space-y-4">
             <ShieldAlert className="h-10 w-10 text-[#D32027] mx-auto" />
             <h1 className="font-display text-lg font-bold text-neutral-900">
-              Vetiva Virtual Remote Desk Encountered an Error
+              Vetiva Helpdesk Encountered an Error
             </h1>
             <p className="text-xs text-neutral-600 break-words leading-relaxed">
               {friendly}

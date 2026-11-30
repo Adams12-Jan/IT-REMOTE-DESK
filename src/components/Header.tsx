@@ -102,10 +102,7 @@ export function Header({
             />
             <div className="flex items-baseline gap-2 whitespace-nowrap">
               <span className="font-display text-lg font-bold tracking-tight text-neutral-900">
-                Virtual Remote Desk
-              </span>
-              <span className="hidden sm:inline text-xs font-medium text-neutral-500">
-                Vetiva
+                Vetiva Helpdesk
               </span>
             </div>
           </button>

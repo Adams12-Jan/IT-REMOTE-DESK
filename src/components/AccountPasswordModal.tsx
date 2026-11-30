@@ -115,7 +115,7 @@ export function AccountPasswordModal({
 
         <p className="text-xs text-neutral-600 mb-4 leading-relaxed">
           {hasPassword
-            ? 'Change the password used to sign in to your Vetiva Virtual Remote Desk account via Email & Password.'
+            ? 'Change the password used to sign in to your Vetiva Helpdesk account via Email & Password.'
             : 'Enable a corporate password so you can sign in with Email & Password in addition to Google Sign-In.'}
         </p>
 

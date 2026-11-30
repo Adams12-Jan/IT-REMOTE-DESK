@@ -45,7 +45,7 @@ export function SendSessionInviteModal({
       [
         `Hello IT Support,`,
         ``,
-        `${profile?.displayName || 'A Vetiva employee'} is requesting remote workstation assistance on Vetiva Virtual Remote Desk.`,
+        `${profile?.displayName || 'A Vetiva employee'} is requesting remote workstation assistance on Vetiva Helpdesk.`,
         ``,
         `Topic: ${session.issueSummary}`,
         `Session ID: ${formattedCode}`,
@@ -189,7 +189,7 @@ export function SendSessionInviteModal({
           {!gmailAccessToken ? (
             <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-5 text-center space-y-3">
               <p className="text-xs text-neutral-600 leading-relaxed">
-                Authorize Gmail access with your Google account to send or draft remote support invitations directly from Vetiva Virtual Remote Desk.
+                Authorize Gmail access with your Google account to send or draft remote support invitations directly from Vetiva Helpdesk.
               </p>
               <GoogleSignInButton
                 onClick={handleConnect}
