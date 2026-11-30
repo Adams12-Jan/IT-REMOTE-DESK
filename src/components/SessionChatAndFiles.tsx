@@ -12,6 +12,7 @@ import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
 import { auth } from '../lib/firebase';
 import {
+  getApiUrl,
   sendSessionMessage,
   uploadSessionFile,
 } from '../lib/remoteDeskApi';
@@ -45,7 +46,7 @@ export function SessionChatAndFiles({
   onMessageSent,
   onFileUploaded,
 }: SessionChatAndFilesProps) {
-  const { apiFetch, profile } = useAuth();
+  const { apiFetch, getAuthToken, profile } = useAuth();
   const [internalTab, setInternalTab] = useState<'chat' | 'files'>('chat');
   const tab = controlledTab ?? internalTab;
   const setTab = onTabChange ?? setInternalTab;
@@ -90,16 +91,19 @@ export function SessionChatAndFiles({
   const handleDownload = async (file: FileTransferRecord) => {
     if (!profile) return;
     try {
-      const downloadUrl = `/api/files/${encodeURIComponent(file.storedName)}/download?name=${encodeURIComponent(file.originalName)}`;
-      const currentUser = auth.currentUser;
-      let token = currentUser ? await currentUser.getIdToken() : '';
+      const downloadUrl = getApiUrl(
+        `/api/files/${encodeURIComponent(file.storedName)}/download?name=${encodeURIComponent(file.originalName)}`
+      );
+      let token = (await getAuthToken()) || '';
       let res = await fetch(downloadUrl, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
       });
-      if (res.status === 401 && currentUser) {
-        token = await currentUser.getIdToken(true);
+      if (res.status === 401 && auth.currentUser) {
+        token = await auth.currentUser.getIdToken(true);
         res = await fetch(downloadUrl, {
           headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include',
         });
       }
       if (!res.ok) {

@@ -12,10 +12,35 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   // Baseline HTTP security headers (iframe-compatible for AI Studio preview)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'display-capture=(self)');
+
+    const origin = req.headers.origin;
+    const allowedOrigins = new Set([
+      'https://virtual-remote-desk.firebaseapp.com',
+      'https://virtual-remote-desk.web.app',
+      'https://oval-quanta-t8gvj.firebaseapp.com',
+      'https://oval-quanta-t8gvj.web.app',
+    ]);
+    if (process.env.APP_URL) {
+      try {
+        allowedOrigins.add(new URL(process.env.APP_URL).origin);
+      } catch {
+        // Ignore invalid APP_URL
+      }
+    }
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
     next();
   });
 

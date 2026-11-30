@@ -1,7 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import { adminAuth } from '../../lib/firebase-admin.ts';
 import type { UserProfile } from '../../types/remoteDesk.ts';
-import { getUserByUid } from '../db.ts';
+import { getAuthTokenSecret, getUserByEmail, getUserByUid } from '../db.ts';
+import { verifySessionToken } from '../security.ts';
+
+export const SESSION_COOKIE_NAME = 'vrd_session';
 
 export interface VerifiedTokenUser {
   uid: string;
@@ -14,9 +17,46 @@ export interface AuthRequest extends Request {
   userProfile?: UserProfile;
 }
 
+export function parseCookieValue(
+  cookieHeader: string | undefined,
+  name: string
+): string | null {
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
 export async function verifyBearerToken(
   token: string
 ): Promise<VerifiedTokenUser> {
+  if (token.startsWith('vrd1.')) {
+    const claims = verifySessionToken(token, getAuthTokenSecret());
+    if (!claims) {
+      throw new Error('Invalid or expired session token.');
+    }
+    const existing = getUserByUid(claims.uid) || getUserByEmail(claims.email);
+    if (!existing || !existing.isActive) {
+      throw new Error('User account is inactive or missing.');
+    }
+    return {
+      uid: existing.uid,
+      email: existing.email,
+      displayName: existing.displayName,
+    };
+  }
+
   const decoded = await adminAuth.verifyIdToken(token);
   const email = decoded.email;
   if (!email || decoded.email_verified !== true) {
@@ -37,13 +77,15 @@ export const requireAuth = async (
   next: NextFunction
 ) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentication required.' });
-  }
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  const token = bearerToken || cookieToken || '';
 
-  const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    return res.status(401).json({ error: 'Authentication token missing.' });
+    return res.status(401).json({ error: 'Authentication required.' });
   }
 
   try {
@@ -62,7 +104,8 @@ export const requireProfile = async (
   if (!req.authUser) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
-  const profile = getUserByUid(req.authUser.uid);
+  const profile =
+    getUserByUid(req.authUser.uid) || getUserByEmail(req.authUser.email);
   if (!profile) {
     return res.status(403).json({ error: 'User profile is not synced yet.' });
   }

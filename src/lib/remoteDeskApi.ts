@@ -17,11 +17,70 @@ export type ApiFetchFn = <T = unknown>(
   init?: RequestInit
 ) => Promise<T>;
 
+export const API_BASE_URL = String(
+  import.meta.env.VITE_API_BASE_URL || ''
+).replace(/\/+$/, '');
+
+export function getApiUrl(path: string): string {
+  if (!API_BASE_URL) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export async function syncAuthenticatedProfile(
   apiFetch: ApiFetchFn
 ): Promise<{ user: UserProfile; device: DeviceRecord }> {
   return apiFetch<{ user: UserProfile; device: DeviceRecord }>('/api/auth/sync', {
     method: 'POST',
+  });
+}
+
+export async function fetchCurrentSessionApi(
+  apiFetch: ApiFetchFn
+): Promise<{ user: UserProfile; device: DeviceRecord }> {
+  return apiFetch<{ user: UserProfile; device: DeviceRecord }>(
+    '/api/auth/session'
+  );
+}
+
+export async function loginWithPasswordApi(
+  apiFetch: ApiFetchFn,
+  params: { email: string; password: string }
+): Promise<{ user: UserProfile; device: DeviceRecord; token: string }> {
+  return apiFetch<{ user: UserProfile; device: DeviceRecord; token: string }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+}
+
+export async function registerWithPasswordApi(
+  apiFetch: ApiFetchFn,
+  params: {
+    email: string;
+    password: string;
+    displayName: string;
+    department?: string;
+  }
+): Promise<{ user: UserProfile; device: DeviceRecord; token: string }> {
+  return apiFetch<{ user: UserProfile; device: DeviceRecord; token: string }>(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }
+  );
+}
+
+export async function setAccountPasswordApi(
+  apiFetch: ApiFetchFn,
+  params: { currentPassword?: string; newPassword: string }
+): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>('/api/auth/set-password', {
+    method: 'POST',
+    body: JSON.stringify(params),
   });
 }
 

@@ -11,6 +11,7 @@ export type AppPage =
   | 'join'
   | 'viewer'
   | 'dashboard'
+  | 'mail'
   | 'history'
   | 'users'
   | 'settings';
@@ -73,6 +74,7 @@ export function Header({
       visible:
         profile?.roleSlug === 'admin' || profile?.roleSlug === 'technician',
     },
+    { id: 'mail', label: 'Support Mail', visible: Boolean(profile) },
     { id: 'history', label: 'History', visible: Boolean(profile) },
     { id: 'users', label: 'Users', visible: profile?.roleSlug === 'admin' },
     { id: 'settings', label: 'Settings', visible: profile?.roleSlug === 'admin' },

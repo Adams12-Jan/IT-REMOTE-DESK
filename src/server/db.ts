@@ -59,11 +59,18 @@ db.exec(`
     display_name TEXT NOT NULL,
     department TEXT NOT NULL DEFAULT 'Vetiva Operations',
     role_slug TEXT NOT NULL DEFAULT 'employee',
+    password_hash TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     is_online INTEGER NOT NULL DEFAULT 0,
     last_seen_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS server_secrets (
+    secret_key TEXT PRIMARY KEY,
+    secret_value TEXT NOT NULL,
+    created_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS invites (
@@ -210,6 +217,31 @@ function ensureDefaultSettings() {
 }
 ensureDefaultSettings();
 
+// Safe schema migration for existing SQLite databases missing password_hash
+const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<
+  Record<string, unknown>
+>;
+if (!userCols.some((c) => String(c.name) === 'password_hash')) {
+  db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT;');
+}
+
+export function getAuthTokenSecret(): string {
+  if (process.env.AUTH_TOKEN_SECRET && process.env.AUTH_TOKEN_SECRET.length >= 16) {
+    return process.env.AUTH_TOKEN_SECRET;
+  }
+  const existing = db
+    .prepare('SELECT secret_value FROM server_secrets WHERE secret_key = ?')
+    .get('auth_token_secret') as Record<string, unknown> | undefined;
+  if (existing && typeof existing.secret_value === 'string') {
+    return existing.secret_value;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    'INSERT INTO server_secrets (secret_key, secret_value, created_at) VALUES (?, ?, ?)'
+  ).run('auth_token_secret', generated, nowIso());
+  return generated;
+}
+
 function mapUserRow(row: Record<string, unknown>): UserProfile {
   return {
     id: String(row.uid),
@@ -329,6 +361,70 @@ export function getUserByUid(uid: string): UserProfile | null {
     | Record<string, unknown>
     | undefined;
   return row ? mapUserRow(row) : null;
+}
+
+export function getUserByEmail(email: string): UserProfile | null {
+  const row = db
+    .prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 1')
+    .get(email.trim().toLowerCase()) as Record<string, unknown> | undefined;
+  return row ? mapUserRow(row) : null;
+}
+
+export function getPrimaryDeviceForUser(
+  user: UserProfile,
+  userAgent: string
+): DeviceRecord {
+  const now = nowIso();
+  const ua = userAgent || '';
+  const platform = ua.includes('Win')
+    ? 'Windows Workstation'
+    : ua.includes('Mac')
+      ? 'macOS Workstation'
+      : ua.includes('Linux')
+        ? 'Linux Workstation'
+        : 'Web Browser';
+
+  const existingByOwner = db
+    .prepare('SELECT * FROM devices WHERE owner_uid = ? ORDER BY created_at ASC LIMIT 1')
+    .get(user.uid) as Record<string, unknown> | undefined;
+
+  if (existingByOwner) {
+    const deviceId = String(existingByOwner.id);
+    db.prepare(
+      `UPDATE devices SET os_platform = ?, last_active_at = ?, updated_at = ? WHERE id = ?`
+    ).run(platform, now, now, deviceId);
+    return {
+      id: deviceId,
+      deviceCode: String(existingByOwner.device_code),
+      hostname: String(existingByOwner.hostname),
+      osPlatform: platform,
+      agentVersion: String(existingByOwner.agent_version || 'web-client-1.0'),
+      nativeAgentLinked: Number(existingByOwner.native_agent_linked) === 1,
+    };
+  }
+
+  const deviceId = `${user.uid}_primary`;
+  const prefix =
+    user.displayName
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 8) || 'VETIVA';
+  const deviceCode = String(crypto.randomInt(100_000_000, 999_999_999));
+  const hostname = `${prefix}-WS01`;
+
+  db.prepare(
+    `INSERT INTO devices (id, device_code, owner_uid, hostname, os_platform, agent_version, native_agent_linked, last_active_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'web-client-1.0', 0, ?, ?, ?)`
+  ).run(deviceId, deviceCode, user.uid, hostname, platform, now, now, now);
+
+  return {
+    id: deviceId,
+    deviceCode,
+    hostname,
+    osPlatform: platform,
+    agentVersion: 'web-client-1.0',
+    nativeAgentLinked: false,
+  };
 }
 
 export function getAppSettings(): AppSettingsRecord {
@@ -467,15 +563,17 @@ export function syncAuthenticatedUserAndDevice(params: {
     .slice(0, 100);
 
   const settings = getAppSettings();
-  const existingRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(params.uid) as
-    | Record<string, unknown>
-    | undefined;
+  const existingRow = (db.prepare('SELECT * FROM users WHERE uid = ?').get(params.uid) ||
+    db
+      .prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 1')
+      .get(email)) as Record<string, unknown> | undefined;
 
   let user: UserProfile;
   if (existingRow) {
     if (Number(existingRow.is_active) !== 1) {
       throw new Error('Account has been deactivated by an administrator.');
     }
+    const targetUid = String(existingRow.uid);
     const nextRole: UserRole =
       email === BOOTSTRAP_ADMIN_EMAIL
         ? 'admin'
@@ -486,9 +584,9 @@ export function syncAuthenticatedUserAndDevice(params: {
       `UPDATE users
        SET email = ?, display_name = ?, role_slug = ?, is_online = 1, last_seen_at = ?, updated_at = ?
        WHERE uid = ?`
-    ).run(email, resolvedName, nextRole, now, now, params.uid);
+    ).run(email, resolvedName, nextRole, now, now, targetUid);
 
-    user = getUserByUid(params.uid)!;
+    user = getUserByUid(targetUid)!;
   } else {
     const inviteRow = db
       .prepare('SELECT * FROM invites WHERE lower(email) = ? AND claimed = 0 LIMIT 1')
@@ -533,66 +631,172 @@ export function syncAuthenticatedUserAndDevice(params: {
     user = getUserByUid(params.uid)!;
   }
 
-  const ua = params.userAgent || '';
-  const platform = ua.includes('Win')
-    ? 'Windows Workstation'
-    : ua.includes('Mac')
-      ? 'macOS Workstation'
-      : ua.includes('Linux')
-        ? 'Linux Workstation'
-        : 'Web Browser';
-
-  const deviceId = `${params.uid}_primary`;
-  const existingDevice = db
-    .prepare('SELECT * FROM devices WHERE id = ?')
-    .get(deviceId) as Record<string, unknown> | undefined;
-
-  let device: DeviceRecord;
-  if (existingDevice) {
-    db.prepare(
-      `UPDATE devices SET os_platform = ?, last_active_at = ?, updated_at = ? WHERE id = ?`
-    ).run(platform, now, now, deviceId);
-    device = {
-      id: deviceId,
-      deviceCode: String(existingDevice.device_code),
-      hostname: String(existingDevice.hostname),
-      osPlatform: platform,
-      agentVersion: String(existingDevice.agent_version || 'web-client-1.0'),
-      nativeAgentLinked: Number(existingDevice.native_agent_linked) === 1,
-    };
-  } else {
-    const prefix =
-      user.displayName
-        .replace(/[^a-zA-Z0-9]/g, '')
-        .toUpperCase()
-        .slice(0, 8) || 'VETIVA';
-    const deviceCode = String(crypto.randomInt(100_000_000, 999_999_999));
-    const hostname = `${prefix}-WS01`;
-
-    db.prepare(
-      `INSERT INTO devices (id, device_code, owner_uid, hostname, os_platform, agent_version, native_agent_linked, last_active_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'web-client-1.0', 0, ?, ?, ?)`
-    ).run(deviceId, deviceCode, params.uid, hostname, platform, now, now, now);
-
-    device = {
-      id: deviceId,
-      deviceCode,
-      hostname,
-      osPlatform: platform,
-      agentVersion: 'web-client-1.0',
-      nativeAgentLinked: false,
-    };
-  }
+  const device = getPrimaryDeviceForUser(user, params.userAgent);
 
   recordAuditLog({
     actorUid: user.uid,
     actorEmail: user.email,
     action: 'auth.login',
     severity: 'info',
-    metadata: { role: user.roleSlug },
+    metadata: { role: user.roleSlug, provider: 'google' },
   });
 
   return { user, device };
+}
+
+export function registerPasswordUserInDb(params: {
+  email: string;
+  passwordHash: string;
+  displayName: string;
+  department?: string;
+  userAgent: string;
+}): { user: UserProfile; device: DeviceRecord } {
+  const email = params.email.trim().toLowerCase();
+  const now = nowIso();
+  const settings = getAppSettings();
+
+  const existingRow = db
+    .prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 1')
+    .get(email) as Record<string, unknown> | undefined;
+
+  if (existingRow) {
+    if (existingRow.password_hash) {
+      throw new Error('An account with this email already exists. Please sign in.');
+    }
+    throw new Error(
+      'This email is already linked to a Google Sign-In account. Sign in with Google first, or ask an administrator to enable password access.'
+    );
+  }
+
+  const inviteRow = db
+    .prepare('SELECT * FROM invites WHERE lower(email) = ? AND claimed = 0 LIMIT 1')
+    .get(email) as Record<string, unknown> | undefined;
+
+  if (
+    settings.enforceVetivaDomainOnly &&
+    email !== BOOTSTRAP_ADMIN_EMAIL &&
+    !inviteRow &&
+    !email.endsWith('@vetiva.com')
+  ) {
+    throw new Error(
+      'Access restricted to @vetiva.com corporate accounts or pre-approved invites.'
+    );
+  }
+
+  const assignedRole: UserRole =
+    email === BOOTSTRAP_ADMIN_EMAIL
+      ? 'admin'
+      : ((inviteRow?.role_slug as UserRole) || 'employee');
+  const assignedDept = (
+    params.department?.trim() ||
+    (inviteRow ? String(inviteRow.department) : '') ||
+    (assignedRole === 'admin'
+      ? 'IT Infrastructure & Security'
+      : 'Vetiva Operations')
+  ).slice(0, 100);
+  const resolvedName = (
+    params.displayName.trim() ||
+    (inviteRow ? String(inviteRow.display_name) : '') ||
+    email.split('@')[0]
+  ).slice(0, 100);
+
+  const uid = `usr_${crypto.randomUUID().replace(/-/g, '')}`;
+
+  db.prepare(
+    `INSERT INTO users (uid, email, display_name, department, role_slug, password_hash, is_active, is_online, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`
+  ).run(
+    uid,
+    email,
+    resolvedName,
+    assignedDept,
+    assignedRole,
+    params.passwordHash,
+    now,
+    now,
+    now
+  );
+
+  if (inviteRow) {
+    db.prepare('UPDATE invites SET claimed = 1, updated_at = ? WHERE id = ?').run(
+      now,
+      String(inviteRow.id)
+    );
+  }
+
+  const user = getUserByUid(uid)!;
+  const device = getPrimaryDeviceForUser(user, params.userAgent);
+
+  recordAuditLog({
+    actorUid: user.uid,
+    actorEmail: user.email,
+    action: 'auth.register',
+    severity: 'info',
+    metadata: { role: user.roleSlug, provider: 'password' },
+  });
+
+  return { user, device };
+}
+
+export function authenticatePasswordUserInDb(params: {
+  email: string;
+  password: string;
+  verifyFn: (password: string, hash: string) => boolean;
+  userAgent: string;
+}): { user: UserProfile; device: DeviceRecord } {
+  const email = params.email.trim().toLowerCase();
+  const row = db
+    .prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 1')
+    .get(email) as Record<string, unknown> | undefined;
+
+  if (!row || typeof row.password_hash !== 'string' || !row.password_hash) {
+    throw new Error('Invalid email or password.');
+  }
+  if (Number(row.is_active) !== 1) {
+    throw new Error('Account has been deactivated by an administrator.');
+  }
+  if (!params.verifyFn(params.password, row.password_hash)) {
+    throw new Error('Invalid email or password.');
+  }
+
+  const uid = String(row.uid);
+  const now = nowIso();
+  const nextRole: UserRole =
+    email === BOOTSTRAP_ADMIN_EMAIL
+      ? 'admin'
+      : ((row.role_slug as UserRole) || 'employee');
+
+  db.prepare(
+    `UPDATE users SET role_slug = ?, is_online = 1, last_seen_at = ?, updated_at = ? WHERE uid = ?`
+  ).run(nextRole, now, now, uid);
+
+  const user = getUserByUid(uid)!;
+  const device = getPrimaryDeviceForUser(user, params.userAgent);
+
+  recordAuditLog({
+    actorUid: user.uid,
+    actorEmail: user.email,
+    action: 'auth.login',
+    severity: 'info',
+    metadata: { role: user.roleSlug, provider: 'password' },
+  });
+
+  return { user, device };
+}
+
+export function getUserPasswordHash(uid: string): string | null {
+  const row = db
+    .prepare('SELECT password_hash FROM users WHERE uid = ?')
+    .get(uid) as Record<string, unknown> | undefined;
+  return typeof row?.password_hash === 'string' ? row.password_hash : null;
+}
+
+export function setUserPasswordHash(uid: string, passwordHash: string) {
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE uid = ?').run(
+    passwordHash,
+    nowIso(),
+    uid
+  );
 }
 
 export function markUserOffline(uid: string) {

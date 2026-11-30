@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   addSessionMessageInDb,
   approveSessionInDb,
+  authenticatePasswordUserInDb,
   canUserAccessSession,
   createInviteInDb,
   createSessionRecord,
@@ -17,9 +18,14 @@ import {
   fetchDashboardForUser,
   fetchHistoryForUser,
   getAppSettings,
+  getAuthTokenSecret,
   getFileRecordByStoredName,
+  getPrimaryDeviceForUser,
   getSessionById,
   getSessionRow,
+  getUserByEmail,
+  getUserByUid,
+  getUserPasswordHash,
   incrementFileDownloadInDb,
   joinSessionInDb,
   listDirectoryInDb,
@@ -27,8 +33,10 @@ import {
   recordAuditLog,
   recordFileTransferInDb,
   recordSessionJoinFailure,
+  registerPasswordUserInDb,
   rejectSessionInDb,
   revokeInviteInDb,
+  setUserPasswordHash,
   syncAuthenticatedUserAndDevice,
   updateAppSettings,
   updatePermissionsInDb,
@@ -40,15 +48,19 @@ import {
   requireAdmin,
   requireAuth,
   requireProfile,
+  SESSION_COOKIE_NAME,
 } from '../middleware/auth.ts';
 import {
   generateAccessToken,
   generateIceServers,
   generateSessionCode,
   hashAccessToken,
+  hashPassword,
   sanitizeFilename,
   scanUploadedFileBuffer,
+  signSessionToken,
   verifyAccessToken,
+  verifyPassword,
 } from '../security.ts';
 import { getIO } from '../signaling/socket.ts';
 
@@ -147,6 +159,68 @@ function broadcastSessionUpdate(sessionId: string) {
   }
 }
 
+const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Too many authentication attempts. Please wait before trying again.',
+  },
+});
+
+const registerSchema = z.object({
+  email: z.string().trim().email('Valid email address is required.').max(200),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
+  displayName: z
+    .string()
+    .trim()
+    .min(1, 'Full name is required.')
+    .max(100),
+  department: z.string().trim().max(100).optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().email('Valid email address is required.').max(200),
+  password: z.string().min(1, 'Password is required.').max(128),
+});
+
+const setPasswordSchema = z.object({
+  currentPassword: z.string().max(128).optional(),
+  newPassword: z
+    .string()
+    .min(8, 'New password must be at least 8 characters.')
+    .max(128),
+});
+
+function setSessionCookie(req: express.Request, res: Response, token: string) {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').includes('https');
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
+function clearSessionCookie(req: express.Request, res: Response) {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').includes('https');
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    path: '/',
+  });
+}
+
 export function createApiRouter() {
   const router = express.Router();
   router.use(generalApiLimiter);
@@ -158,6 +232,113 @@ export function createApiRouter() {
       persistence: 'sqlite',
     });
   });
+
+  // Restore active server-issued cookie/bearer session
+  router.get('/auth/session', requireAuth, (req: AuthRequest, res: Response) => {
+    const authUser = req.authUser!;
+    const user =
+      getUserByUid(authUser.uid) || getUserByEmail(authUser.email);
+    if (!user || !user.isActive) {
+      return res.status(401).json({ error: 'Session is no longer active.' });
+    }
+    const device = getPrimaryDeviceForUser(
+      user,
+      String(req.headers['user-agent'] || '')
+    );
+    res.json({ user, device });
+  });
+
+  // Built-in email & password registration (works independently of Firebase Auth)
+  router.post(
+    '/auth/register',
+    authRateLimiter,
+    (req: express.Request, res: Response) => {
+      const parsed = registerSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid registration details.',
+        });
+      }
+      try {
+        const result = registerPasswordUserInDb({
+          email: parsed.data.email,
+          passwordHash: hashPassword(parsed.data.password),
+          displayName: parsed.data.displayName,
+          department: parsed.data.department,
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+        const token = signSessionToken(result.user, getAuthTokenSecret());
+        setSessionCookie(req, res, token);
+        getIO()?.to('ops:dashboard').emit('presence:technician-update');
+        res.status(201).json({ ...result, token });
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : 'Unable to register account.';
+        const status = msg.includes('already') ? 409 : 403;
+        res.status(status).json({ error: msg });
+      }
+    }
+  );
+
+  // Built-in email & password login (works independently of Firebase Auth)
+  router.post(
+    '/auth/login',
+    authRateLimiter,
+    (req: express.Request, res: Response) => {
+      const parsed = loginSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Email and password are required.',
+        });
+      }
+      try {
+        const result = authenticatePasswordUserInDb({
+          email: parsed.data.email,
+          password: parsed.data.password,
+          verifyFn: verifyPassword,
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+        const token = signSessionToken(result.user, getAuthTokenSecret());
+        setSessionCookie(req, res, token);
+        getIO()?.to('ops:dashboard').emit('presence:technician-update');
+        res.json({ ...result, token });
+      } catch (error) {
+        res.status(401).json({
+          error:
+            error instanceof Error ? error.message : 'Invalid email or password.',
+        });
+      }
+    }
+  );
+
+  // Set or update corporate password for an already authenticated user
+  router.post(
+    '/auth/set-password',
+    requireAuth,
+    requireProfile,
+    (req: AuthRequest, res: Response) => {
+      const parsed = setPasswordSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid password payload.',
+        });
+      }
+      const user = req.userProfile!;
+      const existingHash = getUserPasswordHash(user.uid);
+      if (existingHash) {
+        if (
+          !parsed.data.currentPassword ||
+          !verifyPassword(parsed.data.currentPassword, existingHash)
+        ) {
+          return res
+            .status(401)
+            .json({ error: 'Current password is incorrect.' });
+        }
+      }
+      setUserPasswordHash(user.uid, hashPassword(parsed.data.newPassword));
+      res.json({ ok: true });
+    }
+  );
 
   // Sync verified Google Workspace / Firebase Auth user and workstation device
   router.post('/auth/sync', requireAuth, (req: AuthRequest, res: Response) => {
@@ -178,9 +359,21 @@ export function createApiRouter() {
     }
   });
 
-  router.post('/auth/logout', requireAuth, (req: AuthRequest, res: Response) => {
-    markUserOffline(req.authUser!.uid);
-    getIO()?.to('ops:dashboard').emit('presence:technician-update');
+  router.post('/auth/logout', (req: AuthRequest, res: Response) => {
+    clearSessionCookie(req, res);
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith('Bearer ') || req.headers.cookie) {
+      requireAuth(req, res, () => {
+        const resolved =
+          getUserByUid(req.authUser!.uid) || getUserByEmail(req.authUser!.email);
+        if (resolved) {
+          markUserOffline(resolved.uid);
+          getIO()?.to('ops:dashboard').emit('presence:technician-update');
+        }
+        res.json({ ok: true });
+      });
+      return;
+    }
     res.json({ ok: true });
   });
 

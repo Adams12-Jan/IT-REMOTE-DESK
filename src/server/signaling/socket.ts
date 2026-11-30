@@ -3,10 +3,16 @@ import { Server as SocketIOServer, type Socket } from 'socket.io';
 import {
   canUserAccessSession,
   getSessionById,
+  getUserByEmail,
   getUserByUid,
   updateTelemetryInDb,
 } from '../db.ts';
-import { verifyBearerToken, type VerifiedTokenUser } from '../middleware/auth.ts';
+import {
+  parseCookieValue,
+  SESSION_COOKIE_NAME,
+  verifyBearerToken,
+  type VerifiedTokenUser,
+} from '../middleware/auth.ts';
 
 interface AuthedSocket extends Socket {
   data: {
@@ -38,9 +44,16 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
         const appUrlHost = process.env.APP_URL
           ? new URL(process.env.APP_URL).host.toLowerCase()
           : '';
+        const allowedStaticHosts = new Set([
+          'virtual-remote-desk.firebaseapp.com',
+          'virtual-remote-desk.web.app',
+          'oval-quanta-t8gvj.firebaseapp.com',
+          'oval-quanta-t8gvj.web.app',
+        ]);
         if (
           originHost === forwardedHost ||
           originHost === host ||
+          allowedStaticHosts.has(originHost) ||
           (appUrlHost && originHost === appUrlHost)
         ) {
           return callback(null, true);
@@ -56,12 +69,28 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
 
   io.use(async (socket: AuthedSocket, next) => {
     try {
-      const token = socket.handshake.auth?.token;
-      if (!token || typeof token !== 'string') {
+      const authToken = socket.handshake.auth?.token;
+      const cookieToken = parseCookieValue(
+        socket.request.headers.cookie,
+        SESSION_COOKIE_NAME
+      );
+      const token =
+        typeof authToken === 'string' && authToken.trim()
+          ? authToken.trim()
+          : cookieToken || '';
+      if (!token) {
         return next(new Error('Authentication required for signaling.'));
       }
-      const user = await verifyBearerToken(token);
-      socket.data.user = user;
+      const verified = await verifyBearerToken(token);
+      const profile =
+        getUserByUid(verified.uid) || getUserByEmail(verified.email);
+      socket.data.user = profile
+        ? {
+            uid: profile.uid,
+            email: profile.email,
+            displayName: profile.displayName,
+          }
+        : verified;
       socket.data.activeSessionIds = new Set<string>();
       next();
     } catch {
@@ -77,7 +106,7 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
     }
 
     socket.join(`user:${user.uid}`);
-    const userProfile = getUserByUid(user.uid);
+    const userProfile = getUserByUid(user.uid) || getUserByEmail(user.email);
     if (
       userProfile &&
       userProfile.isActive &&
@@ -96,7 +125,7 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
           return;
         }
 
-        const profile = getUserByUid(user.uid);
+        const profile = getUserByUid(user.uid) || getUserByEmail(user.email);
         const sess = getSessionById(payload.sessionId);
         if (!profile || !sess || !canUserAccessSession(sess, profile)) {
           return;

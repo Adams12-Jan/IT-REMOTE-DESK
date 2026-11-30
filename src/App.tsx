@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
-import { ShieldCheck, X } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { RemoteInputEvent, useWebRTCSession } from './hooks/useWebRTCSession';
 import {
@@ -15,11 +14,13 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppPage, Header } from './components/Header';
 import { IncomingApprovalDialog } from './components/IncomingApprovalDialog';
-import { Button, Card } from './components/ui/primitives';
+import { SendSessionInviteModal } from './components/SendSessionInviteModal';
+import { SignInModal } from './components/SignInModal';
 import { LandingPage } from './pages/LandingPage';
 import { ShareDeskPage } from './pages/ShareDeskPage';
 import { RemoteViewerPage } from './pages/RemoteViewerPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { GmailPage } from './pages/GmailPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -37,13 +38,13 @@ function RemoteDeskWorkspace() {
     socket,
     connectionState,
     authError,
-    signInWithGoogle,
     signOut,
     apiFetch,
   } = useAuth();
 
   const [currentPage, setCurrentPage] = useState<AppPage>('landing');
   const [showSignInModal, setShowSignInModal] = useState(false);
+  const [emailInviteOpen, setEmailInviteOpen] = useState(false);
 
   const [activeSession, setActiveSession] = useState<RemoteSession | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -262,20 +263,6 @@ function RemoteDeskWorkspace() {
 
   const handleRequireAuth = async () => {
     setShowSignInModal(true);
-  };
-
-  const handleGoogleSignIn = async () => {
-    try {
-      const user = await signInWithGoogle();
-      if (user) {
-        setShowSignInModal(false);
-        toast.success(`Signed in as ${user.displayName}`);
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : 'Google Sign-In was cancelled.'
-      );
-    }
   };
 
   const handleStopSharing = useCallback(
@@ -534,6 +521,7 @@ function RemoteDeskWorkspace() {
           onJoinSession={handleJoinSession}
           onOpenHostWorkspace={() => setCurrentPage('share')}
           onOpenViewer={() => setCurrentPage('viewer')}
+          onEmailInvite={() => setEmailInviteOpen(true)}
           onRequireAuth={handleRequireAuth}
         />
       )}
@@ -553,6 +541,7 @@ function RemoteDeskWorkspace() {
           onSendClipboard={(text) =>
             sendClipboardText(text, profile?.displayName || 'Host')
           }
+          onEmailInvite={() => setEmailInviteOpen(true)}
           onBack={() => setCurrentPage('landing')}
         />
       )}
@@ -586,12 +575,25 @@ function RemoteDeskWorkspace() {
         <DashboardPage onOpenSession={handleOpenSessionFromDashboard} />
       )}
 
+      {currentPage === 'mail' && profile && (
+        <GmailPage activeSession={activeSession} accessToken={accessToken} />
+      )}
+
       {currentPage === 'history' && profile && <HistoryPage />}
 
       {currentPage === 'users' && profile?.roleSlug === 'admin' && <UsersPage />}
 
       {currentPage === 'settings' && profile?.roleSlug === 'admin' && (
         <SettingsPage />
+      )}
+
+      {activeSession && (
+        <SendSessionInviteModal
+          open={emailInviteOpen}
+          session={activeSession}
+          accessToken={accessToken}
+          onClose={() => setEmailInviteOpen(false)}
+        />
       )}
 
       {isHost &&
@@ -605,62 +607,10 @@ function RemoteDeskWorkspace() {
           />
         )}
 
-      {showSignInModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <Card className="w-full max-w-md p-6 relative">
-            <button
-              type="button"
-              onClick={() => setShowSignInModal(false)}
-              className="absolute top-4 right-4 text-neutral-400 hover:text-neutral-700 cursor-pointer"
-              aria-label="Close sign in dialog"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <img
-                src="/assets/aistudio/aee8f29a-8fc3-4160-b51e-cc82b16a854e_85c7cccb.png"
-                alt="Vetiva Logo"
-                referrerPolicy="no-referrer"
-                className="h-10 w-10 object-contain"
-              />
-              <div>
-                <h2 className="font-display text-lg font-bold text-neutral-900">
-                  Vetiva Corporate Sign In
-                </h2>
-                <p className="text-xs text-neutral-500">
-                  Virtual Remote Desk Authentication
-                </p>
-              </div>
-            </div>
-
-            <p className="text-sm text-neutral-600 mb-5 leading-relaxed">
-              Sign in with your Google Workspace account to generate verified remote support codes, approve incoming IT connections, and log audit trails.
-            </p>
-
-            {authError && (
-              <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-[#D32027]">
-                {authError}
-              </div>
-            )}
-
-            <Button
-              type="button"
-              variant="primary"
-              size="lg"
-              onClick={handleGoogleSignIn}
-              className="w-full"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span>Continue with Google Workspace</span>
-            </Button>
-          </Card>
-        </div>
-      )}
+      <SignInModal
+        open={showSignInModal}
+        onClose={() => setShowSignInModal(false)}
+      />
     </div>
   );
 }

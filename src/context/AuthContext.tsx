@@ -7,15 +7,25 @@ import React, {
   useState,
 } from 'react';
 import {
+  GoogleAuthProvider,
   User as FirebaseUser,
   onAuthStateChanged,
   signInWithPopup,
   signOut as firebaseSignOut,
 } from 'firebase/auth';
 import { io, Socket } from 'socket.io-client';
-import { auth, googleAuthProvider } from '../lib/firebase';
 import {
+  auth,
+  gmailAuthProvider,
+  googleAuthProvider,
+} from '../lib/firebase';
+import {
+  API_BASE_URL,
+  fetchCurrentSessionApi,
+  getApiUrl,
+  loginWithPasswordApi,
   notifyLogout,
+  registerWithPasswordApi,
   syncAuthenticatedProfile,
 } from '../lib/remoteDeskApi';
 import {
@@ -39,13 +49,52 @@ interface AuthContextValue {
   connectionState: ConnectionReadyState;
   loading: boolean;
   authError: string | null;
+  gmailAccessToken: string | null;
   signInWithGoogle: () => Promise<UserProfile | null>;
+  signInWithPassword: (params: {
+    email: string;
+    password: string;
+  }) => Promise<UserProfile | null>;
+  registerWithPassword: (params: {
+    email: string;
+    password: string;
+    displayName: string;
+    department?: string;
+  }) => Promise<UserProfile | null>;
+  connectGmail: () => Promise<string | null>;
+  clearGmailToken: () => void;
   signOut: () => Promise<void>;
   apiFetch: <T = unknown>(url: string, init?: RequestInit) => Promise<T>;
+  getAuthToken: () => Promise<string | null>;
   refreshProfile: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function formatFirebaseAuthError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : fallback;
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const combined = `${code} ${raw}`;
+
+  if (combined.includes('auth/unauthorized-domain')) {
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : '';
+    return `Domain "${host}" is not authorized for Google Sign-In. You can sign in immediately using Email & Password above, or add "${host}" under Firebase Authentication -> Settings -> Authorized domains.`;
+  }
+  if (combined.includes('auth/popup-blocked')) {
+    return 'Google Sign-In popup was blocked by your browser. Allow popups for this site or sign in with Email & Password.';
+  }
+  if (combined.includes('auth/popup-closed-by-user')) {
+    return 'Google Sign-In popup was closed before completing. Try again or sign in with Email & Password.';
+  }
+  if (combined.includes('auth/operation-not-allowed')) {
+    return 'Google Sign-In is not yet enabled in Firebase Console. Use Email & Password sign-in or enable the Google provider in Firebase Authentication.';
+  }
+  return raw || fallback;
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -59,18 +108,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useState<ConnectionReadyState>('connecting');
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(null);
 
-  // Token held strictly in JS memory — never written to localStorage/sessionStorage
+  // Tokens held strictly in JS memory — never written to localStorage/sessionStorage
   const tokenRef = useRef<string | null>(null);
+  const gmailTokenRef = useRef<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
   const getFreshToken = useCallback(
     async (forceRefresh = false): Promise<string | null> => {
       const current = auth.currentUser;
-      if (!current) return null;
-      const token = await current.getIdToken(forceRefresh);
-      tokenRef.current = token;
-      return token;
+      if (current) {
+        const token = await current.getIdToken(forceRefresh);
+        tokenRef.current = token;
+        return token;
+      }
+      return tokenRef.current;
     },
     []
   );
@@ -86,13 +139,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers.set('Content-Type', 'application/json');
       }
 
-      let res = await fetch(url, { ...init, headers });
+      const targetUrl = getApiUrl(url);
+      let res = await fetch(targetUrl, {
+        ...init,
+        headers,
+        credentials: 'include',
+      });
 
       if (res.status === 401 && auth.currentUser) {
         token = await getFreshToken(true);
         if (token) {
           headers.set('Authorization', `Bearer ${token}`);
-          res = await fetch(url, { ...init, headers });
+          res = await fetch(targetUrl, {
+            ...init,
+            headers,
+            credentials: 'include',
+          });
         }
       }
 
@@ -102,6 +164,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         : null;
 
       if (!res.ok) {
+        if (res.status === 404 && !payload?.error) {
+          throw new Error(
+            'Backend API (/api) returned 404 on this host. Open the full-stack Cloud Run / AI Studio app URL instead of static Firebase Hosting, or configure VITE_API_BASE_URL.'
+          );
+        }
         throw new Error(
           payload?.error || `Request failed with status ${res.status}`
         );
@@ -111,21 +178,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [getFreshToken]
   );
 
+  const disconnectSocket = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+    setSocket(null);
+  }, []);
+
   const connectSocket = useCallback(
-    async (token: string) => {
+    async (token: string | null) => {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
 
       setConnectionState('connecting');
-      const nextSocket = io({
-        auth: { token },
+      const socketOptions = {
+        auth: token ? { token } : {},
+        withCredentials: true,
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1500,
-      });
+      };
+      const nextSocket = API_BASE_URL
+        ? io(API_BASE_URL, socketOptions)
+        : io(socketOptions);
 
       nextSocket.on('connect', () => {
         setConnectionState('ready');
@@ -149,30 +228,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [getFreshToken]
   );
 
+  const finalizeAuthenticatedState = useCallback(
+    async (
+      userProfile: UserProfile,
+      deviceRecord: DeviceRecord,
+      token: string | null
+    ) => {
+      setProfile(userProfile);
+      setDevice(deviceRecord);
+      const iceRes = await apiFetch<{ iceServers: IceServerConfig[] }>(
+        '/api/ice-servers'
+      ).catch(() => ({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      }));
+      if (iceRes.iceServers?.length) {
+        setIceServers(iceRes.iceServers);
+      }
+      await connectSocket(token);
+      return userProfile;
+    },
+    [apiFetch, connectSocket]
+  );
+
   const syncUserSession = useCallback(
     async (user: FirebaseUser) => {
       try {
         setAuthError(null);
         const token = await user.getIdToken();
         tokenRef.current = token;
-
-        const [{ user: userProfile, device: deviceRecord }, iceRes] =
-          await Promise.all([
-            syncAuthenticatedProfile(apiFetch),
-            apiFetch<{ iceServers: IceServerConfig[] }>('/api/ice-servers').catch(
-              () => ({
-                iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-              })
-            ),
-          ]);
-
-        setProfile(userProfile);
-        setDevice(deviceRecord);
-        if (iceRes.iceServers?.length) {
-          setIceServers(iceRes.iceServers);
-        }
-        await connectSocket(token);
-        return userProfile;
+        const { user: userProfile, device: deviceRecord } =
+          await syncAuthenticatedProfile(apiFetch);
+        return await finalizeAuthenticatedState(userProfile, deviceRecord, token);
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'Unable to authenticate session.';
@@ -181,43 +267,114 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [apiFetch, connectSocket]
+    [apiFetch, finalizeAuthenticatedState]
   );
 
+  const restoreCookieSession = useCallback(async () => {
+    try {
+      const { user: userProfile, device: deviceRecord } =
+        await fetchCurrentSessionApi(apiFetch);
+      await finalizeAuthenticatedState(
+        userProfile,
+        deviceRecord,
+        tokenRef.current
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }, [apiFetch, finalizeAuthenticatedState]);
+
   const refreshProfile = useCallback(async () => {
-    if (!auth.currentUser) return;
-    const { user, device: dev } = await syncAuthenticatedProfile(apiFetch);
+    if (auth.currentUser) {
+      const { user, device: dev } = await syncAuthenticatedProfile(apiFetch);
+      setProfile(user);
+      setDevice(dev);
+      return;
+    }
+    const { user, device: dev } = await fetchCurrentSessionApi(apiFetch);
     setProfile(user);
     setDevice(dev);
   }, [apiFetch]);
 
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
       if (user) {
         await syncUserSession(user);
       } else {
-        tokenRef.current = null;
-        setProfile(null);
-        setDevice(null);
-        if (socketRef.current) {
-          socketRef.current.disconnect();
-          socketRef.current = null;
+        const restored = await restoreCookieSession();
+        if (!active) return;
+        if (!restored) {
+          tokenRef.current = null;
+          gmailTokenRef.current = null;
+          setGmailAccessToken(null);
+          setProfile(null);
+          setDevice(null);
+          disconnectSocket();
+          setConnectionState('unauthenticated');
         }
-        setSocket(null);
-        setConnectionState('unauthenticated');
       }
-      setLoading(false);
+      if (active) setLoading(false);
     });
 
     return () => {
+      active = false;
       unsubscribe();
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
+      disconnectSocket();
     };
-  }, [syncUserSession]);
+  }, [disconnectSocket, restoreCookieSession, syncUserSession]);
+
+  const clearGmailToken = useCallback(() => {
+    gmailTokenRef.current = null;
+    setGmailAccessToken(null);
+  }, []);
+
+  const signInWithPassword = useCallback(
+    async (params: {
+      email: string;
+      password: string;
+    }): Promise<UserProfile | null> => {
+      setAuthError(null);
+      try {
+        const { user, device: deviceRecord, token } =
+          await loginWithPasswordApi(apiFetch, params);
+        tokenRef.current = token;
+        return await finalizeAuthenticatedState(user, deviceRecord, token);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to sign in.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+    },
+    [apiFetch, finalizeAuthenticatedState]
+  );
+
+  const registerWithPassword = useCallback(
+    async (params: {
+      email: string;
+      password: string;
+      displayName: string;
+      department?: string;
+    }): Promise<UserProfile | null> => {
+      setAuthError(null);
+      try {
+        const { user, device: deviceRecord, token } =
+          await registerWithPasswordApi(apiFetch, params);
+        tokenRef.current = token;
+        return await finalizeAuthenticatedState(user, deviceRecord, token);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to create account.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+    },
+    [apiFetch, finalizeAuthenticatedState]
+  );
 
   const signInWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     setAuthError(null);
@@ -225,35 +382,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       return syncUserSession(cred.user);
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (msg.includes('auth/unauthorized-domain')) {
-        const host =
-          typeof window !== 'undefined' ? window.location.hostname : '';
-        const friendly = `Domain "${host}" is not authorized in Firebase Authentication. Add it under Authentication -> Settings -> Authorized domains in your Firebase Console.`;
-        setAuthError(friendly);
-        throw new Error(friendly);
-      }
-      throw err;
+      const friendly = formatFirebaseAuthError(
+        err,
+        'Unable to sign in with Google.'
+      );
+      setAuthError(friendly);
+      throw new Error(friendly);
     }
   }, [syncUserSession]);
+
+  const connectGmail = useCallback(async (): Promise<string | null> => {
+    setAuthError(null);
+    try {
+      const cred = await signInWithPopup(auth, gmailAuthProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (!oauthCred?.accessToken) {
+        throw new Error('Google did not return a Gmail access token.');
+      }
+      gmailTokenRef.current = oauthCred.accessToken;
+      setGmailAccessToken(oauthCred.accessToken);
+      if (!profile) {
+        await syncUserSession(cred.user);
+      }
+      return oauthCred.accessToken;
+    } catch (err) {
+      const friendly = formatFirebaseAuthError(
+        err,
+        'Unable to authorize Gmail access.'
+      );
+      setAuthError(friendly);
+      throw new Error(friendly);
+    }
+  }, [profile, syncUserSession]);
 
   const signOut = useCallback(async () => {
     try {
       await notifyLogout(apiFetch);
     } finally {
       tokenRef.current = null;
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-      setSocket(null);
+      gmailTokenRef.current = null;
+      setGmailAccessToken(null);
+      disconnectSocket();
       setProfile(null);
       setDevice(null);
       setConnectionState('unauthenticated');
-      await firebaseSignOut(auth);
+      if (auth.currentUser) {
+        await firebaseSignOut(auth).catch(() => {});
+      }
     }
-  }, [apiFetch]);
+  }, [apiFetch, disconnectSocket]);
+
+  const getAuthToken = useCallback(async () => {
+    return getFreshToken(false);
+  }, [getFreshToken]);
 
   return (
     <AuthContext.Provider
@@ -266,9 +447,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         connectionState,
         loading,
         authError,
+        gmailAccessToken,
         signInWithGoogle,
+        signInWithPassword,
+        registerWithPassword,
+        connectGmail,
+        clearGmailToken,
         signOut,
         apiFetch,
+        getAuthToken,
         refreshProfile,
       }}
     >

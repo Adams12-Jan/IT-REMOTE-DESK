@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Mail,
   Monitor,
   Radio,
   ShieldCheck,
@@ -24,6 +25,7 @@ interface LandingPageProps {
   onJoinSession: (sessionCode: string, accessToken: string) => Promise<void>;
   onOpenHostWorkspace: () => void;
   onOpenViewer: () => void;
+  onEmailInvite: () => void;
   onRequireAuth: () => Promise<void>;
 }
 
@@ -36,6 +38,7 @@ export function LandingPage({
   onJoinSession,
   onOpenHostWorkspace,
   onOpenViewer,
+  onEmailInvite,
   onRequireAuth,
 }: LandingPageProps) {
   const { profile, device } = useAuth();
@@ -210,25 +213,35 @@ export function LandingPage({
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-200 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-200 text-xs">
                     <span className="text-neutral-600">
                       Status:{' '}
                       <strong className="text-neutral-900 capitalize">
                         {activeSession!.status.replace('_', ' ')}
                       </strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyInvite}
-                      className="inline-flex items-center gap-1.5 font-semibold text-[#D32027] hover:text-[#B81920] cursor-pointer"
-                    >
-                      {copied ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copied ? 'Copied' : 'Copy Session Invite'}</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={onEmailInvite}
+                        className="inline-flex items-center gap-1.5 font-semibold text-neutral-700 hover:text-neutral-900 cursor-pointer"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Send via Gmail</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyInvite}
+                        className="inline-flex items-center gap-1.5 font-semibold text-[#D32027] hover:text-[#B81920] cursor-pointer"
+                      >
+                        {copied ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copied ? 'Copied' : 'Copy Session Invite'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 

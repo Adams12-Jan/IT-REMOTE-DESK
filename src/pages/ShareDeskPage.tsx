@@ -6,6 +6,7 @@ import {
   Copy,
   FileUp,
   Keyboard,
+  Mail,
   Monitor,
   OctagonAlert,
   RefreshCw,
@@ -39,6 +40,7 @@ interface ShareDeskPageProps {
     emergencyStop?: boolean;
   }) => Promise<void>;
   onSendClipboard: (text: string) => void;
+  onEmailInvite: () => void;
   onBack: () => void;
 }
 
@@ -54,6 +56,7 @@ export function ShareDeskPage({
   onStopSharing,
   onUpdatePermissions,
   onSendClipboard,
+  onEmailInvite,
   onBack,
 }: ShareDeskPageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -124,6 +127,16 @@ export function ShareDeskPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onEmailInvite}
+          >
+            <Mail className="h-3.5 w-3.5" />
+            <span>Email Invite</span>
+          </Button>
+
           <Button
             type="button"
             variant="outline"

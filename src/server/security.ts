@@ -174,3 +174,89 @@ export function sanitizeFilename(name: string): string {
   const base = path.basename(name).replace(/[^a-zA-Z0-9._ -]/g, '_');
   return base.slice(0, 120) || 'transfer_file';
 }
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export interface SignedSessionClaims {
+  uid: string;
+  email: string;
+  displayName: string;
+  iat: number;
+  exp: number;
+}
+
+export function signSessionToken(
+  user: { uid: string; email: string; displayName: string },
+  secret: string,
+  ttlSeconds = 7 * 24 * 60 * 60
+): string {
+  const now = Math.floor(Date.now() / 1000);
+  const claims: SignedSessionClaims = {
+    uid: user.uid,
+    email: user.email.trim().toLowerCase(),
+    displayName: user.displayName,
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+  const payload = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`vrd1.${payload}`)
+    .digest('base64url');
+  return `vrd1.${payload}.${sig}`;
+}
+
+export function verifySessionToken(
+  token: string,
+  secret: string
+): SignedSessionClaims | null {
+  if (!token.startsWith('vrd1.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(`vrd1.${payload}`)
+    .digest('base64url');
+  const bufA = Buffer.from(sig, 'utf8');
+  const bufB = Buffer.from(expectedSig, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return null;
+  }
+  try {
+    const claims = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as SignedSessionClaims;
+    if (
+      !claims.uid ||
+      !claims.email ||
+      typeof claims.exp !== 'number' ||
+      claims.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return claims;
+  } catch {
+    return null;
+  }
+}
