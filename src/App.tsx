@@ -20,6 +20,7 @@ import { LandingPage } from './pages/LandingPage';
 import { ShareDeskPage } from './pages/ShareDeskPage';
 import { RemoteViewerPage } from './pages/RemoteViewerPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { TicketsPage } from './pages/TicketsPage';
 import { GmailPage } from './pages/GmailPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { UsersPage } from './pages/UsersPage';
@@ -43,6 +44,7 @@ function RemoteDeskWorkspace() {
   } = useAuth();
 
   const [currentPage, setCurrentPage] = useState<AppPage>('landing');
+  const [pendingPage, setPendingPage] = useState<AppPage | null>(null);
   const [showSignInModal, setShowSignInModal] = useState(false);
   const [emailInviteOpen, setEmailInviteOpen] = useState(false);
 
@@ -68,7 +70,11 @@ function RemoteDeskWorkspace() {
 
   useEffect(() => {
     profileRef.current = profile;
-  }, [profile]);
+    if (profile && pendingPage) {
+      setCurrentPage(pendingPage);
+      setPendingPage(null);
+    }
+  }, [pendingPage, profile]);
 
   const isHost = Boolean(
     activeSession && profile && activeSession.hostUid === profile.uid
@@ -460,6 +466,7 @@ function RemoteDeskWorkspace() {
 
   const handleNavigate = (page: AppPage) => {
     if (page !== 'landing' && !profile) {
+      setPendingPage(page);
       setShowSignInModal(true);
       return;
     }
@@ -471,6 +478,7 @@ function RemoteDeskWorkspace() {
       setCurrentPage('landing');
       return;
     }
+    setPendingPage(null);
     setCurrentPage(page);
   };
 
@@ -522,6 +530,7 @@ function RemoteDeskWorkspace() {
           onOpenHostWorkspace={() => setCurrentPage('share')}
           onOpenViewer={() => setCurrentPage('viewer')}
           onEmailInvite={() => setEmailInviteOpen(true)}
+          onRaiseComplaint={() => handleNavigate('tickets')}
           onRequireAuth={handleRequireAuth}
         />
       )}
@@ -574,6 +583,8 @@ function RemoteDeskWorkspace() {
       {currentPage === 'dashboard' && profile && (
         <DashboardPage onOpenSession={handleOpenSessionFromDashboard} />
       )}
+
+      {currentPage === 'tickets' && profile && <TicketsPage />}
 
       {currentPage === 'mail' && profile && (
         <GmailPage activeSession={activeSession} accessToken={accessToken} />

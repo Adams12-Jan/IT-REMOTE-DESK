@@ -11,6 +11,7 @@ export type AppPage =
   | 'join'
   | 'viewer'
   | 'dashboard'
+  | 'tickets'
   | 'mail'
   | 'history'
   | 'users'
@@ -74,6 +75,7 @@ export function Header({
       visible:
         profile?.roleSlug === 'admin' || profile?.roleSlug === 'technician',
     },
+    { id: 'tickets', label: 'IT Tickets', visible: true },
     { id: 'mail', label: 'Support Mail', visible: Boolean(profile) },
     { id: 'history', label: 'History', visible: Boolean(profile) },
     { id: 'users', label: 'Users', visible: profile?.roleSlug === 'admin' },
@@ -120,7 +122,7 @@ export function Header({
         </div>
 
         {/* Zone 2: Clean Single-Line Navigation Links */}
-        <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
+        <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
           {navItems
             .filter((item) => item.visible)
             .map((item) => {

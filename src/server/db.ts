@@ -12,6 +12,9 @@ import type {
   SessionMessage,
   SessionParticipantSummary,
   SessionPermissions,
+  SupportTicketRecord,
+  TicketPriority,
+  TicketStatus,
   UserInviteRecord,
   UserProfile,
   UserRole,
@@ -178,12 +181,41 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS tickets (
+    id TEXT PRIMARY KEY,
+    ticket_code TEXT NOT NULL UNIQUE,
+    requestor_uid TEXT NOT NULL,
+    requestor_name TEXT NOT NULL,
+    requestor_email TEXT NOT NULL,
+    department TEXT NOT NULL,
+    designated_department TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    category TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'Medium',
+    status TEXT NOT NULL DEFAULT 'open',
+    resolution_notes TEXT,
+    assigned_to_uid TEXT,
+    attachment_original_name TEXT,
+    attachment_stored_name TEXT,
+    attachment_mime_type TEXT,
+    attachment_size_bytes INTEGER,
+    attachment_sha256 TEXT,
+    requested_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (requestor_uid) REFERENCES users(uid) ON DELETE CASCADE,
+    FOREIGN KEY (assigned_to_uid) REFERENCES users(uid) ON DELETE SET NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_sessions_host ON sessions(host_uid);
   CREATE INDEX IF NOT EXISTS idx_sessions_tech ON sessions(technician_uid);
   CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_messages_session ON session_messages(session_id, created_at ASC);
   CREATE INDEX IF NOT EXISTS idx_files_session ON file_transfers(session_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_tickets_requestor ON tickets(requestor_uid, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets(created_at DESC);
 `);
 
 function nowIso(): string {
@@ -1574,11 +1606,17 @@ export function fetchAuditLogsForUser(
       ? (db
           .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?')
           .all(limitCount) as Array<Record<string, unknown>>)
-      : (db
-          .prepare(
-            'SELECT * FROM audit_logs WHERE actor_uid = ? ORDER BY created_at DESC LIMIT ?'
-          )
-          .all(user.uid, limitCount) as Array<Record<string, unknown>>);
+      : user.roleSlug === 'technician'
+        ? (db
+            .prepare(
+              "SELECT * FROM audit_logs WHERE actor_uid = ? OR action LIKE 'ticket.%' ORDER BY created_at DESC LIMIT ?"
+            )
+            .all(user.uid, limitCount) as Array<Record<string, unknown>>)
+        : (db
+            .prepare(
+              'SELECT * FROM audit_logs WHERE actor_uid = ? ORDER BY created_at DESC LIMIT ?'
+            )
+            .all(user.uid, limitCount) as Array<Record<string, unknown>>);
 
   return rows.map((r) => {
     let metadata: Record<string, unknown> = {};
@@ -1761,4 +1799,281 @@ export function updateUserInDb(
   });
 
   return getUserByUid(targetUid)!;
+}
+
+function mapTicketRow(row: Record<string, unknown>): SupportTicketRecord {
+  return {
+    id: String(row.id),
+    ticketCode: String(row.ticket_code),
+    requestorUid: String(row.requestor_uid),
+    requestorName: String(row.requestor_name),
+    requestorEmail: String(row.requestor_email),
+    department: String(row.department),
+    designatedDepartment: String(row.designated_department),
+    title: String(row.title),
+    description: String(row.description),
+    category: String(row.category),
+    priority: (row.priority as TicketPriority) || 'Medium',
+    status: (row.status as TicketStatus) || 'open',
+    resolutionNotes:
+      typeof row.resolution_notes === 'string' ? row.resolution_notes : null,
+    assignedToUid:
+      typeof row.assigned_to_uid === 'string' ? row.assigned_to_uid : null,
+    attachmentOriginalName:
+      typeof row.attachment_original_name === 'string'
+        ? row.attachment_original_name
+        : null,
+    attachmentStoredName:
+      typeof row.attachment_stored_name === 'string'
+        ? row.attachment_stored_name
+        : null,
+    attachmentMimeType:
+      typeof row.attachment_mime_type === 'string'
+        ? row.attachment_mime_type
+        : null,
+    attachmentSizeBytes:
+      typeof row.attachment_size_bytes === 'number'
+        ? row.attachment_size_bytes
+        : row.attachment_size_bytes !== null &&
+            row.attachment_size_bytes !== undefined
+          ? Number(row.attachment_size_bytes)
+          : null,
+    requestedDate: String(row.requested_date),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function generateServerTicketCode(): string {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(-2);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const rand = String(crypto.randomInt(100_000, 999_999));
+  return `TIC/${mm}${dd}${yy}/${hh}${min}/${rand}`;
+}
+
+export function createTicketInDb(
+  actor: UserProfile,
+  payload: {
+    ticketCode?: string;
+    requestorName: string;
+    department: string;
+    designatedDepartment: string;
+    title: string;
+    description: string;
+    category: string;
+    priority: TicketPriority;
+    requestedDate?: string;
+    attachment?: {
+      originalName: string;
+      storedName: string;
+      mimeType: string;
+      sizeBytes: number;
+      sha256Hash: string;
+    } | null;
+  }
+): SupportTicketRecord {
+  const id = crypto.randomUUID();
+  const now = nowIso();
+
+  let ticketCode =
+    payload.ticketCode &&
+    /^TIC\/\d{6}\/\d{4}\/\d{6}$/.test(payload.ticketCode.trim())
+      ? payload.ticketCode.trim()
+      : generateServerTicketCode();
+
+  while (
+    db
+      .prepare('SELECT id FROM tickets WHERE ticket_code = ?')
+      .get(ticketCode)
+  ) {
+    ticketCode = generateServerTicketCode();
+  }
+
+  const cleanRequestorName =
+    payload.requestorName.trim().slice(0, 100) || actor.displayName;
+  const cleanDept =
+    payload.department.trim().slice(0, 100) || actor.department;
+  const cleanDesignated = payload.designatedDepartment.trim().slice(0, 100);
+  const cleanTitle = payload.title.trim().slice(0, 160);
+  const cleanDesc = payload.description.trim().slice(0, 4000);
+  const cleanCategory = payload.category.trim().slice(0, 100);
+  const cleanRequestedDate =
+    payload.requestedDate?.trim().slice(0, 40) ||
+    new Date().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    }).replace(/ /g, '-');
+
+  db.prepare(
+    `INSERT INTO tickets (
+      id, ticket_code, requestor_uid, requestor_name, requestor_email,
+      department, designated_department, title, description, category,
+      priority, status, resolution_notes, assigned_to_uid,
+      attachment_original_name, attachment_stored_name, attachment_mime_type,
+      attachment_size_bytes, attachment_sha256, requested_date, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    ticketCode,
+    actor.uid,
+    cleanRequestorName,
+    actor.email,
+    cleanDept,
+    cleanDesignated,
+    cleanTitle,
+    cleanDesc,
+    cleanCategory,
+    payload.priority,
+    payload.attachment?.originalName.slice(0, 160) ?? null,
+    payload.attachment?.storedName.slice(0, 160) ?? null,
+    payload.attachment?.mimeType.slice(0, 120) ?? null,
+    payload.attachment?.sizeBytes ?? null,
+    payload.attachment?.sha256Hash ?? null,
+    cleanRequestedDate,
+    now,
+    now
+  );
+
+  recordAuditLog({
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    sessionId: ticketCode,
+    action: 'ticket.created',
+    severity:
+      payload.priority === 'Critical'
+        ? 'critical'
+        : payload.priority === 'High'
+          ? 'warning'
+          : 'info',
+    metadata: {
+      ticketId: id,
+      ticketCode,
+      title: cleanTitle,
+      category: cleanCategory,
+      priority: payload.priority,
+      department: cleanDept,
+      designatedDepartment: cleanDesignated,
+      requestorName: cleanRequestorName,
+      hasAttachment: Boolean(payload.attachment),
+    },
+  });
+
+  return getTicketById(id)!;
+}
+
+export function getTicketById(ticketId: string): SupportTicketRecord | null {
+  const row = db
+    .prepare('SELECT * FROM tickets WHERE id = ? OR ticket_code = ? LIMIT 1')
+    .get(ticketId, ticketId) as Record<string, unknown> | undefined;
+  return row ? mapTicketRow(row) : null;
+}
+
+export function listTicketsForUser(
+  user: UserProfile,
+  filters: { status?: string; priority?: string; search?: string } = {}
+): SupportTicketRecord[] {
+  const rows =
+    user.roleSlug === 'admin' || user.roleSlug === 'technician'
+      ? (db
+          .prepare('SELECT * FROM tickets ORDER BY created_at DESC LIMIT 200')
+          .all() as Array<Record<string, unknown>>)
+      : (db
+          .prepare(
+            'SELECT * FROM tickets WHERE requestor_uid = ? ORDER BY created_at DESC LIMIT 200'
+          )
+          .all(user.uid) as Array<Record<string, unknown>>);
+
+  let items = rows.map(mapTicketRow);
+  if (filters.status && filters.status !== 'all') {
+    items = items.filter((t) => t.status === filters.status);
+  }
+  if (filters.priority && filters.priority !== 'all') {
+    items = items.filter((t) => t.priority === filters.priority);
+  }
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    items = items.filter(
+      (t) =>
+        t.ticketCode.toLowerCase().includes(q) ||
+        t.title.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
+        t.requestorName.toLowerCase().includes(q) ||
+        t.requestorEmail.toLowerCase().includes(q) ||
+        t.designatedDepartment.toLowerCase().includes(q)
+    );
+  }
+  return items;
+}
+
+export function updateTicketStatusInDb(
+  ticketId: string,
+  actor: UserProfile,
+  updates: {
+    status: TicketStatus;
+    resolutionNotes?: string;
+  }
+): SupportTicketRecord {
+  const existing = getTicketById(ticketId);
+  if (!existing) {
+    throw new Error('Ticket not found.');
+  }
+  if (actor.roleSlug !== 'admin' && actor.roleSlug !== 'technician') {
+    throw new Error('IT Support privileges required to update ticket status.');
+  }
+
+  const now = nowIso();
+  const cleanNotes =
+    typeof updates.resolutionNotes === 'string'
+      ? updates.resolutionNotes.trim().slice(0, 1000) || null
+      : existing.resolutionNotes;
+
+  db.prepare(
+    `UPDATE tickets
+     SET status = ?, resolution_notes = ?, assigned_to_uid = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(updates.status, cleanNotes, actor.uid, now, existing.id);
+
+  recordAuditLog({
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    sessionId: existing.ticketCode,
+    action: 'ticket.status_updated',
+    severity:
+      updates.status === 'resolved' || updates.status === 'closed'
+        ? 'info'
+        : 'warning',
+    metadata: {
+      ticketId: existing.id,
+      ticketCode: existing.ticketCode,
+      previousStatus: existing.status,
+      newStatus: updates.status,
+      resolutionNotes: cleanNotes,
+    },
+  });
+
+  return getTicketById(existing.id)!;
+}
+
+export function recordTicketAttachmentDownloadInDb(
+  ticket: SupportTicketRecord,
+  actor: UserProfile
+) {
+  recordAuditLog({
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    sessionId: ticket.ticketCode,
+    action: 'ticket.attachment_downloaded',
+    severity: 'info',
+    metadata: {
+      ticketId: ticket.id,
+      ticketCode: ticket.ticketCode,
+      filename: ticket.attachmentOriginalName,
+    },
+  });
 }

@@ -7,6 +7,9 @@ import {
   RemoteSession,
   SessionMessage,
   SessionPermissions,
+  SupportTicketRecord,
+  TicketPriority,
+  TicketStatus,
   UserInviteRecord,
   UserProfile,
   UserRole,
@@ -237,6 +240,82 @@ export async function fetchSessionHistory(
     `/api/history?${params.toString()}`
   );
   return res.sessions;
+}
+
+export async function fetchHistoryAndAuditRecords(
+  apiFetch: ApiFetchFn,
+  filters: { status?: string; search?: string }
+): Promise<{ sessions: RemoteSession[]; auditLogs: AuditLogRecord[] }> {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.search) params.set('search', filters.search);
+  return apiFetch<{ sessions: RemoteSession[]; auditLogs: AuditLogRecord[] }>(
+    `/api/history?${params.toString()}`
+  );
+}
+
+export async function listSupportTickets(
+  apiFetch: ApiFetchFn,
+  filters: { status?: string; priority?: string; search?: string } = {}
+): Promise<SupportTicketRecord[]> {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.priority) params.set('priority', filters.priority);
+  if (filters.search) params.set('search', filters.search);
+  const res = await apiFetch<{ tickets: SupportTicketRecord[] }>(
+    `/api/tickets?${params.toString()}`
+  );
+  return res.tickets;
+}
+
+export async function submitSupportTicket(
+  apiFetch: ApiFetchFn,
+  payload: {
+    ticketCode: string;
+    requestorName: string;
+    department: string;
+    designatedDepartment: string;
+    title: string;
+    description: string;
+    category: string;
+    priority: TicketPriority;
+    requestedDate: string;
+    attachment?: File | null;
+  }
+): Promise<SupportTicketRecord> {
+  const formData = new FormData();
+  formData.append('ticketCode', payload.ticketCode);
+  formData.append('requestorName', payload.requestorName);
+  formData.append('department', payload.department);
+  formData.append('designatedDepartment', payload.designatedDepartment);
+  formData.append('title', payload.title);
+  formData.append('description', payload.description);
+  formData.append('category', payload.category);
+  formData.append('priority', payload.priority);
+  formData.append('requestedDate', payload.requestedDate);
+  if (payload.attachment) {
+    formData.append('attachment', payload.attachment);
+  }
+  const res = await apiFetch<{ ticket: SupportTicketRecord }>('/api/tickets', {
+    method: 'POST',
+    body: formData,
+  });
+  return res.ticket;
+}
+
+export async function updateSupportTicketStatus(
+  apiFetch: ApiFetchFn,
+  ticketId: string,
+  updates: { status: TicketStatus; resolutionNotes?: string }
+): Promise<SupportTicketRecord> {
+  const res = await apiFetch<{ ticket: SupportTicketRecord }>(
+    `/api/tickets/${encodeURIComponent(ticketId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
+  return res.ticket;
 }
 
 export async function listCorporateDirectory(

@@ -23,7 +23,19 @@ async function startServer() {
       'https://virtual-remote-desk.web.app',
       'https://oval-quanta-t8gvj.firebaseapp.com',
       'https://oval-quanta-t8gvj.web.app',
+      'https://remote-support-ten.vercel.app',
     ]);
+    if (process.env.CORS_ALLOWED_ORIGINS) {
+      for (const raw of process.env.CORS_ALLOWED_ORIGINS.split(',')) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        try {
+          allowedOrigins.add(new URL(trimmed).origin);
+        } catch {
+          // Ignore invalid origin entry
+        }
+      }
+    }
     if (process.env.APP_URL) {
       try {
         allowedOrigins.add(new URL(process.env.APP_URL).origin);

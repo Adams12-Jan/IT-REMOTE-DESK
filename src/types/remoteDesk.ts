@@ -157,3 +157,31 @@ export interface AppSettingsRecord {
   allowedFileExtensions: string[];
   updatedAt: string;
 }
+
+export type TicketPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+export type TicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+
+export interface SupportTicketRecord {
+  id: string;
+  ticketCode: string;
+  requestorUid: string;
+  requestorName: string;
+  requestorEmail: string;
+  department: string;
+  designatedDepartment: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: TicketPriority;
+  status: TicketStatus;
+  resolutionNotes: string | null;
+  assignedToUid: string | null;
+  attachmentOriginalName: string | null;
+  attachmentStoredName: string | null;
+  attachmentMimeType: string | null;
+  attachmentSizeBytes: number | null;
+  requestedDate: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

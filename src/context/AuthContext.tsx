@@ -166,7 +166,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         if (res.status === 404 && !payload?.error) {
           throw new Error(
-            'Backend API (/api) returned 404 on this host. Open the full-stack Cloud Run / AI Studio app URL instead of static Firebase Hosting, or configure VITE_API_BASE_URL.'
+            'Backend API (/api) returned 404 on this host. Open the full-stack Cloud Run / AI Studio app URL, or set VITE_API_BASE_URL when deploying the frontend separately (e.g., on Vercel or Firebase Hosting).'
           );
         }
         throw new Error(

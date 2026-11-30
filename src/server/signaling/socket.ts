@@ -49,7 +49,19 @@ export function initSocketServer(httpServer: HttpServer): SocketIOServer {
           'virtual-remote-desk.web.app',
           'oval-quanta-t8gvj.firebaseapp.com',
           'oval-quanta-t8gvj.web.app',
+          'remote-support-ten.vercel.app',
         ]);
+        if (process.env.CORS_ALLOWED_ORIGINS) {
+          for (const raw of process.env.CORS_ALLOWED_ORIGINS.split(',')) {
+            const trimmed = raw.trim();
+            if (!trimmed) continue;
+            try {
+              allowedStaticHosts.add(new URL(trimmed).host.toLowerCase());
+            } catch {
+              // Ignore invalid origin entry
+            }
+          }
+        }
         if (
           originHost === forwardedHost ||
           originHost === host ||

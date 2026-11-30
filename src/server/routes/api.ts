@@ -12,6 +12,7 @@ import {
   canUserAccessSession,
   createInviteInDb,
   createSessionRecord,
+  createTicketInDb,
   disconnectSessionInDb,
   expireSessionInDb,
   fetchAuditLogsForUser,
@@ -23,16 +24,19 @@ import {
   getPrimaryDeviceForUser,
   getSessionById,
   getSessionRow,
+  getTicketById,
   getUserByEmail,
   getUserByUid,
   getUserPasswordHash,
   incrementFileDownloadInDb,
   joinSessionInDb,
   listDirectoryInDb,
+  listTicketsForUser,
   markUserOffline,
   recordAuditLog,
   recordFileTransferInDb,
   recordSessionJoinFailure,
+  recordTicketAttachmentDownloadInDb,
   registerPasswordUserInDb,
   rejectSessionInDb,
   revokeInviteInDb,
@@ -41,6 +45,7 @@ import {
   updateAppSettings,
   updatePermissionsInDb,
   updateTelemetryInDb,
+  updateTicketStatusInDb,
   updateUserInDb,
 } from '../db.ts';
 import {
@@ -66,6 +71,8 @@ import { getIO } from '../signaling/socket.ts';
 
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'session-files');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const TICKET_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'ticket-files');
+fs.mkdirSync(TICKET_UPLOAD_DIR, { recursive: true });
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -73,6 +80,45 @@ const upload = multer({
     fileSize: 50 * 1024 * 1024,
   },
 });
+
+const TICKET_SAFE_EXTENSIONS = [
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.txt',
+  '.csv',
+  '.log',
+  '.zip',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.json',
+  '.md',
+];
+
+function wrapSingleUpload(fieldName: string): express.RequestHandler {
+  const middleware = upload.single(fieldName);
+  return (req, res, next) => {
+    middleware(req, res, (err: unknown) => {
+      if (!err) return next();
+      if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({
+            error: 'Uploaded file exceeds the maximum 50 MB server limit.',
+          });
+        }
+        return res.status(400).json({ error: err.message });
+      }
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'File upload failed.',
+      });
+    });
+  };
+}
 
 const joinRateLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -146,6 +192,35 @@ const updateSettingsSchema = z.object({
   allowSessionRecording: z.boolean(),
   enforceVetivaDomainOnly: z.boolean(),
   allowedFileExtensions: z.array(z.string()).max(25),
+});
+
+const createTicketSchema = z.object({
+  ticketCode: z.string().trim().max(40).optional(),
+  requestorName: z.string().trim().min(1, 'Name of requestor is required.').max(100),
+  department: z.string().trim().min(1, 'Department is required.').max(100),
+  designatedDepartment: z
+    .string()
+    .trim()
+    .min(1, 'Designated department is required.')
+    .max(100),
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Ticket title must be at least 3 characters.')
+    .max(160),
+  description: z
+    .string()
+    .trim()
+    .min(5, 'Description must be at least 5 characters.')
+    .max(4000),
+  category: z.string().trim().min(1, 'Category of request is required.').max(100),
+  priority: z.enum(['Low', 'Medium', 'High', 'Critical']),
+  requestedDate: z.string().trim().max(40).optional(),
+});
+
+const updateTicketSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'closed']),
+  resolutionNotes: z.string().trim().max(1000).optional(),
 });
 
 function broadcastSessionUpdate(sessionId: string) {
@@ -834,7 +909,203 @@ export function createApiRouter() {
         typeof req.query.search === 'string' ? req.query.search : '';
       res.json({
         sessions: fetchHistoryForUser(req.userProfile!, { status, search }),
+        auditLogs: fetchAuditLogsForUser(req.userProfile!, 150),
       });
+    }
+  );
+
+  // IT Helpdesk Tickets / Complaints (all submissions & updates recorded in audit_logs)
+  router.get(
+    '/tickets',
+    requireAuth,
+    requireProfile,
+    (req: AuthRequest, res: Response) => {
+      const status =
+        typeof req.query.status === 'string' ? req.query.status : 'all';
+      const priority =
+        typeof req.query.priority === 'string' ? req.query.priority : 'all';
+      const search =
+        typeof req.query.search === 'string' ? req.query.search : '';
+      res.json({
+        tickets: listTicketsForUser(req.userProfile!, {
+          status,
+          priority,
+          search,
+        }),
+      });
+    }
+  );
+
+  router.post(
+    '/tickets',
+    requireAuth,
+    requireProfile,
+    wrapSingleUpload('attachment'),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const parsed = createTicketSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error:
+              parsed.error.issues[0]?.message || 'Invalid ticket request details.',
+          });
+        }
+
+        let attachmentMeta: {
+          originalName: string;
+          storedName: string;
+          mimeType: string;
+          sizeBytes: number;
+          sha256Hash: string;
+        } | null = null;
+
+        if (req.file) {
+          const policy = getAppSettings();
+          const maxBytes = policy.maxFileSizeMb * 1024 * 1024;
+          if (req.file.size > maxBytes) {
+            return res.status(413).json({
+              error: `Attachment exceeds Vetiva's ${policy.maxFileSizeMb} MB limit.`,
+            });
+          }
+
+          const safeOriginal = sanitizeFilename(req.file.originalname);
+          const allowedTicketExts = Array.from(
+            new Set([
+              ...policy.allowedFileExtensions.map((e) => e.toLowerCase()),
+              ...TICKET_SAFE_EXTENSIONS,
+            ])
+          );
+          const scanResult = scanUploadedFileBuffer(
+            safeOriginal,
+            req.file.buffer,
+            allowedTicketExts
+          );
+          if (!scanResult.safe) {
+            return res.status(400).json({ error: scanResult.reason });
+          }
+
+          const ext = path.extname(safeOriginal).toLowerCase();
+          const storedName = `${crypto.randomUUID()}${ext}`;
+          const destPath = path.resolve(TICKET_UPLOAD_DIR, storedName);
+          if (!destPath.startsWith(TICKET_UPLOAD_DIR + path.sep)) {
+            return res
+              .status(400)
+              .json({ error: 'Invalid upload destination.' });
+          }
+          await fs.promises.writeFile(destPath, req.file.buffer);
+          attachmentMeta = {
+            originalName: safeOriginal,
+            storedName,
+            mimeType: req.file.mimetype || 'application/octet-stream',
+            sizeBytes: req.file.size,
+            sha256Hash: scanResult.sha256,
+          };
+        }
+
+        const ticket = createTicketInDb(req.userProfile!, {
+          ...parsed.data,
+          attachment: attachmentMeta,
+        });
+
+        getIO()?.to('ops:dashboard').emit('ticket:created', ticket);
+        res.status(201).json({ ticket });
+      } catch (error) {
+        console.error('Error in POST /api/tickets:', error);
+        res.status(500).json({ error: 'Failed to submit IT complaint.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/tickets/:id',
+    requireAuth,
+    requireProfile,
+    (req: AuthRequest, res: Response) => {
+      const parsed = updateTicketSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error:
+            parsed.error.issues[0]?.message || 'Invalid ticket status update.',
+        });
+      }
+      try {
+        const ticket = updateTicketStatusInDb(
+          String(req.params.id),
+          req.userProfile!,
+          parsed.data
+        );
+        getIO()?.to('ops:dashboard').emit('ticket:updated', ticket);
+        getIO()
+          ?.to(`user:${ticket.requestorUid}`)
+          .emit('ticket:updated', ticket);
+        res.json({ ticket });
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : 'Unable to update ticket.';
+        const status = msg.includes('not found') ? 404 : 403;
+        res.status(status).json({ error: msg });
+      }
+    }
+  );
+
+  router.get(
+    '/tickets/:id/attachment',
+    requireAuth,
+    requireProfile,
+    (req: AuthRequest, res: Response) => {
+      try {
+        const ticket = getTicketById(String(req.params.id));
+        if (!ticket || !ticket.attachmentStoredName) {
+          return res
+            .status(404)
+            .json({ error: 'Ticket attachment not found.' });
+        }
+        const actor = req.userProfile!;
+        if (
+          actor.roleSlug !== 'admin' &&
+          actor.roleSlug !== 'technician' &&
+          ticket.requestorUid !== actor.uid
+        ) {
+          return res
+            .status(403)
+            .json({ error: 'Access denied for this attachment.' });
+        }
+
+        const storedName = path.basename(ticket.attachmentStoredName);
+        if (
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,12}$/i.test(
+            storedName
+          )
+        ) {
+          return res
+            .status(400)
+            .json({ error: 'Invalid attachment identifier.' });
+        }
+
+        const resolvedPath = path.resolve(TICKET_UPLOAD_DIR, storedName);
+        if (!resolvedPath.startsWith(TICKET_UPLOAD_DIR + path.sep)) {
+          return res.status(403).json({ error: 'Invalid attachment path.' });
+        }
+        if (!fs.existsSync(resolvedPath)) {
+          return res
+            .status(404)
+            .json({ error: 'Attachment file is no longer stored on disk.' });
+        }
+
+        recordTicketAttachmentDownloadInDb(ticket, actor);
+        const downloadName = sanitizeFilename(
+          ticket.attachmentOriginalName || storedName
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${downloadName}"`
+        );
+        res.sendFile(resolvedPath);
+      } catch (error) {
+        console.error('Error in GET /api/tickets/:id/attachment:', error);
+        res.status(500).json({ error: 'Failed to download attachment.' });
+      }
     }
   );
 

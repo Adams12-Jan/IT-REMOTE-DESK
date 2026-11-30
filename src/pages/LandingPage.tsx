@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Square,
   ArrowRight,
+  ClipboardList,
   Laptop,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,6 +27,7 @@ interface LandingPageProps {
   onOpenHostWorkspace: () => void;
   onOpenViewer: () => void;
   onEmailInvite: () => void;
+  onRaiseComplaint: () => void;
   onRequireAuth: () => Promise<void>;
 }
 
@@ -39,6 +41,7 @@ export function LandingPage({
   onOpenHostWorkspace,
   onOpenViewer,
   onEmailInvite,
+  onRaiseComplaint,
   onRequireAuth,
 }: LandingPageProps) {
   const { profile, device } = useAuth();
@@ -142,17 +145,29 @@ export function LandingPage({
           </p>
         </div>
 
-        {device && (
-          <div className="flex items-center gap-2.5 bg-white border border-neutral-200 rounded-lg px-3.5 py-2 text-xs text-neutral-700 shrink-0">
-            <Laptop className="h-4 w-4 text-[#9C844B]" />
-            <div>
-              <span className="text-neutral-500">This Workstation: </span>
-              <span className="font-mono font-semibold text-neutral-900">
-                {formatSessionCode(device.deviceCode)}
-              </span>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRaiseComplaint}
+          >
+            <ClipboardList className="h-4 w-4 text-[#D32027]" />
+            <span>Raise IT Complaint</span>
+          </Button>
+
+          {device && (
+            <div className="flex items-center gap-2.5 bg-white border border-neutral-200 rounded-lg px-3.5 py-2 text-xs text-neutral-700 shrink-0">
+              <Laptop className="h-4 w-4 text-[#9C844B]" />
+              <div>
+                <span className="text-neutral-500">This Workstation: </span>
+                <span className="font-mono font-semibold text-neutral-900">
+                  {formatSessionCode(device.deviceCode)}
+                </span>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Primary Two-Panel Landing Interface matching Screenshot 1 */}

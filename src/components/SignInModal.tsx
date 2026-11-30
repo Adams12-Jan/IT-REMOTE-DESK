@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Lock, Mail, User, Building2, X } from 'lucide-react';
+import { ExternalLink, Lock, Mail, User, Building2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { useAuth } from '../context/AuthContext';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { Button, Card, Input } from './ui/primitives';
@@ -173,8 +174,19 @@ export function SignInModal({ open, onClose }: SignInModalProps) {
         </div>
 
         {visibleError && (
-          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-[#D32027]">
-            {visibleError}
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-[#D32027] space-y-1.5">
+            <p>{visibleError}</p>
+            {visibleError.includes('Authorized domains') && firebaseConfig.projectId && (
+              <a
+                href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold underline text-[#B81920] hover:text-[#D32027]"
+              >
+                <span>Open Firebase Authorized Domains ({firebaseConfig.projectId})</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
           </div>
         )}
 
