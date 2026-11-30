@@ -10,6 +10,7 @@ export interface UserProfile {
   isActive: boolean;
   isOnline?: boolean;
   lastSeenAt?: string;
+  hasPassword?: boolean;
 }
 
 export interface UserInviteRecord {

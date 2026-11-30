@@ -80,8 +80,8 @@ export async function registerWithPasswordApi(
 export async function setAccountPasswordApi(
   apiFetch: ApiFetchFn,
   params: { currentPassword?: string; newPassword: string }
-): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>('/api/auth/set-password', {
+): Promise<{ ok: boolean; user?: UserProfile }> {
+  return apiFetch<{ ok: boolean; user?: UserProfile }>('/api/auth/set-password', {
     method: 'POST',
     body: JSON.stringify(params),
   });
@@ -339,13 +339,21 @@ export async function createCorporateInvite(
     displayName: string;
     department: string;
     roleSlug: UserRole;
+    password?: string;
   }
-): Promise<UserInviteRecord> {
-  const res = await apiFetch<{ invite: UserInviteRecord }>('/api/invites', {
+): Promise<{
+  invite?: UserInviteRecord;
+  user?: UserProfile;
+  provisionedWithPassword?: boolean;
+}> {
+  return apiFetch<{
+    invite?: UserInviteRecord;
+    user?: UserProfile;
+    provisionedWithPassword?: boolean;
+  }>('/api/invites', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
-  return res.invite;
 }
 
 export async function revokeCorporateInvite(
@@ -367,6 +375,21 @@ export async function updateCorporateUser(
     {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    }
+  );
+  return res.user;
+}
+
+export async function adminSetCorporateUserPassword(
+  apiFetch: ApiFetchFn,
+  targetUid: string,
+  password: string
+): Promise<UserProfile> {
+  const res = await apiFetch<{ user: UserProfile }>(
+    `/api/users/${encodeURIComponent(targetUid)}/password`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ password }),
     }
   );
   return res.user;

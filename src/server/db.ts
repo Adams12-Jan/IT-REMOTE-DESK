@@ -285,6 +285,7 @@ function mapUserRow(row: Record<string, unknown>): UserProfile {
     isActive: Number(row.is_active) === 1,
     isOnline: Number(row.is_online) === 1,
     lastSeenAt: typeof row.last_seen_at === 'string' ? row.last_seen_at : undefined,
+    hasPassword: Boolean(row.password_hash),
   };
 }
 
@@ -824,11 +825,22 @@ export function getUserPasswordHash(uid: string): string | null {
 }
 
 export function setUserPasswordHash(uid: string, passwordHash: string) {
+  const user = getUserByUid(uid);
+  const hadPassword = Boolean(user?.hasPassword);
   db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE uid = ?').run(
     passwordHash,
     nowIso(),
     uid
   );
+  if (user) {
+    recordAuditLog({
+      actorUid: user.uid,
+      actorEmail: user.email,
+      action: hadPassword ? 'auth.password_updated' : 'auth.password_set',
+      severity: 'info',
+      metadata: { selfService: true },
+    });
+  }
 }
 
 export function markUserOffline(uid: string) {
@@ -1796,6 +1808,100 @@ export function updateUserInDb(
     action: 'admin.user_updated',
     severity: 'warning',
     metadata: { targetUid, changes: updates },
+  });
+
+  return getUserByUid(targetUid)!;
+}
+
+export function provisionCorporateUserWithPasswordInDb(
+  payload: {
+    email: string;
+    displayName: string;
+    department: string;
+    roleSlug: UserRole;
+    passwordHash: string;
+  },
+  actor: UserProfile
+): UserProfile {
+  const cleanEmail = payload.email.trim().toLowerCase().slice(0, 200);
+  const cleanName = payload.displayName.trim().slice(0, 100);
+  const cleanDept = payload.department.trim().slice(0, 100) || 'Vetiva Operations';
+  const now = nowIso();
+
+  const existing = db
+    .prepare('SELECT uid FROM users WHERE lower(email) = ? LIMIT 1')
+    .get(cleanEmail) as Record<string, unknown> | undefined;
+  if (existing) {
+    throw new Error(
+      'A corporate account with this email already exists. Use Set / Reset Password in the directory below.'
+    );
+  }
+
+  const uid = `usr_${crypto.randomUUID().replace(/-/g, '')}`;
+  const assignedRole: UserRole =
+    cleanEmail === BOOTSTRAP_ADMIN_EMAIL ? 'admin' : payload.roleSlug;
+
+  db.prepare(
+    `INSERT INTO users (uid, email, display_name, department, role_slug, password_hash, is_active, is_online, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
+  ).run(
+    uid,
+    cleanEmail,
+    cleanName,
+    cleanDept,
+    assignedRole,
+    payload.passwordHash,
+    now,
+    now,
+    now
+  );
+
+  db.prepare('UPDATE invites SET claimed = 1, updated_at = ? WHERE lower(email) = ? AND claimed = 0').run(
+    now,
+    cleanEmail
+  );
+
+  recordAuditLog({
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    action: 'admin.user_provisioned',
+    severity: 'info',
+    metadata: {
+      targetUid: uid,
+      email: cleanEmail,
+      roleSlug: assignedRole,
+      withPassword: true,
+    },
+  });
+
+  return getUserByUid(uid)!;
+}
+
+export function adminSetUserPasswordInDb(
+  targetUid: string,
+  passwordHash: string,
+  actor: UserProfile
+): UserProfile {
+  const target = getUserByUid(targetUid);
+  if (!target) {
+    throw new Error('Corporate user not found.');
+  }
+  const now = nowIso();
+  db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE uid = ?').run(
+    passwordHash,
+    now,
+    targetUid
+  );
+
+  recordAuditLog({
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    action: 'admin.user_password_reset',
+    severity: 'warning',
+    metadata: {
+      targetUid: target.uid,
+      targetEmail: target.email,
+    },
   });
 
   return getUserByUid(targetUid)!;

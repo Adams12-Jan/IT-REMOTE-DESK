@@ -7,6 +7,7 @@ import path from 'path';
 import { z } from 'zod';
 import {
   addSessionMessageInDb,
+  adminSetUserPasswordInDb,
   approveSessionInDb,
   authenticatePasswordUserInDb,
   canUserAccessSession,
@@ -33,6 +34,7 @@ import {
   listDirectoryInDb,
   listTicketsForUser,
   markUserOffline,
+  provisionCorporateUserWithPasswordInDb,
   recordAuditLog,
   recordFileTransferInDb,
   recordSessionJoinFailure,
@@ -177,11 +179,24 @@ const createInviteSchema = z.object({
   displayName: z.string().min(1).max(100),
   department: z.string().max(100).optional(),
   roleSlug: z.enum(['admin', 'technician', 'employee']),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.')
+    .optional()
+    .or(z.literal('')),
 });
 
 const updateUserSchema = z.object({
   roleSlug: z.enum(['admin', 'technician', 'employee']).optional(),
   isActive: z.boolean().optional(),
+});
+
+const adminSetPasswordSchema = z.object({
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128, 'Password is too long.'),
 });
 
 const updateSettingsSchema = z.object({
@@ -411,7 +426,7 @@ export function createApiRouter() {
         }
       }
       setUserPasswordHash(user.uid, hashPassword(parsed.data.newPassword));
-      res.json({ ok: true });
+      res.json({ ok: true, user: getUserByUid(user.uid) || user });
     }
   );
 
@@ -1134,6 +1149,31 @@ export function createApiRouter() {
           error: parsed.error.issues[0]?.message || 'Invalid invite details.',
         });
       }
+      const rawPassword = parsed.data.password || '';
+      if (rawPassword.length > 0) {
+        try {
+          const user = provisionCorporateUserWithPasswordInDb(
+            {
+              email: parsed.data.email,
+              displayName: parsed.data.displayName,
+              department: parsed.data.department || 'Vetiva Operations',
+              roleSlug: parsed.data.roleSlug,
+              passwordHash: hashPassword(rawPassword),
+            },
+            req.userProfile!
+          );
+          getIO()?.to('ops:dashboard').emit('presence:technician-update');
+          return res.status(201).json({ user, provisionedWithPassword: true });
+        } catch (error) {
+          const msg =
+            error instanceof Error
+              ? error.message
+              : 'Unable to provision corporate account.';
+          const status = msg.includes('already exists') ? 409 : 400;
+          return res.status(status).json({ error: msg });
+        }
+      }
+
       const invite = createInviteInDb(
         {
           email: parsed.data.email,
@@ -1143,7 +1183,7 @@ export function createApiRouter() {
         },
         req.userProfile!
       );
-      res.status(201).json({ invite });
+      res.status(201).json({ invite, provisionedWithPassword: false });
     }
   );
 
@@ -1180,6 +1220,37 @@ export function createApiRouter() {
         res.status(400).json({
           error: error instanceof Error ? error.message : 'Unable to update user.',
         });
+      }
+    }
+  );
+
+  router.post(
+    '/users/:uid/password',
+    requireAuth,
+    requireProfile,
+    requireAdmin,
+    (req: AuthRequest, res: Response) => {
+      const parsed = adminSetPasswordSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error:
+            parsed.error.issues[0]?.message || 'Invalid password payload.',
+        });
+      }
+      try {
+        const user = adminSetUserPasswordInDb(
+          String(req.params.uid),
+          hashPassword(parsed.data.password),
+          req.userProfile!
+        );
+        res.json({ user });
+      } catch (error) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : 'Unable to update user password.';
+        const status = msg.includes('not found') ? 404 : 400;
+        res.status(status).json({ error: msg });
       }
     }
   );

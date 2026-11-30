@@ -14,6 +14,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppPage, Header } from './components/Header';
 import { IncomingApprovalDialog } from './components/IncomingApprovalDialog';
+import { AccountPasswordModal } from './components/AccountPasswordModal';
 import { SendSessionInviteModal } from './components/SendSessionInviteModal';
 import { SignInModal } from './components/SignInModal';
 import { LandingPage } from './pages/LandingPage';
@@ -46,6 +47,7 @@ function RemoteDeskWorkspace() {
   const [currentPage, setCurrentPage] = useState<AppPage>('landing');
   const [pendingPage, setPendingPage] = useState<AppPage | null>(null);
   const [showSignInModal, setShowSignInModal] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [emailInviteOpen, setEmailInviteOpen] = useState(false);
 
   const [activeSession, setActiveSession] = useState<RemoteSession | null>(null);
@@ -497,6 +499,7 @@ function RemoteDeskWorkspace() {
           await signOut();
           setCurrentPage('landing');
         }}
+        onOpenPasswordModal={() => setPasswordModalOpen(true)}
         hasActiveSession={Boolean(activeSession)}
         isHostSession={isHost}
       />
@@ -621,6 +624,11 @@ function RemoteDeskWorkspace() {
       <SignInModal
         open={showSignInModal}
         onClose={() => setShowSignInModal(false)}
+      />
+
+      <AccountPasswordModal
+        open={passwordModalOpen}
+        onClose={() => setPasswordModalOpen(false)}
       />
     </div>
   );

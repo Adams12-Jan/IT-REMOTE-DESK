@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { ConnectionReadyState } from '../context/AuthContext';
 import { UserProfile } from '../types/remoteDesk';
 import { cn } from '../lib/utils';
@@ -24,6 +24,7 @@ interface HeaderProps {
   connectionState: ConnectionReadyState;
   onSignIn: () => void;
   onSignOut: () => void;
+  onOpenPasswordModal: () => void;
   hasActiveSession: boolean;
   isHostSession?: boolean;
 }
@@ -35,6 +36,7 @@ export function Header({
   connectionState,
   onSignIn,
   onSignOut,
+  onOpenPasswordModal,
   hasActiveSession,
   isHostSession = false,
 }: HeaderProps) {
@@ -179,8 +181,25 @@ export function Header({
               <Button
                 variant="outline"
                 size="sm"
+                onClick={onOpenPasswordModal}
+                title={
+                  profile.hasPassword
+                    ? 'Update corporate password'
+                    : 'Set corporate password'
+                }
+                className="whitespace-nowrap"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">
+                  {profile.hasPassword ? 'Password' : 'Set Password'}
+                </span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={onSignOut}
                 title="Sign out"
+                className="whitespace-nowrap"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Sign Out</span>
