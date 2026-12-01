@@ -45,10 +45,14 @@ export const DEFAULT_APP_SETTINGS: AppSettingsRecord = {
   updatedAt: new Date().toISOString(),
 };
 
-const DB_PATH = path.resolve(
-  process.cwd(),
-  process.env.SQLITE_DB_PATH || path.join('data', 'remote-desk.db')
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
 );
+const DB_PATH = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.cwd(), process.env.SQLITE_DB_PATH)
+  : IS_SERVERLESS
+    ? path.join('/tmp', 'vetiva-helpdesk', 'data', 'remote-desk.db')
+    : path.resolve(process.cwd(), 'data', 'remote-desk.db');
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);

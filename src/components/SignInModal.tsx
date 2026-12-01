@@ -3,6 +3,7 @@ import { ExternalLink, Lock, Mail, User, Building2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { useAuth } from '../context/AuthContext';
+import { getApiBaseUrl, setRuntimeApiBaseUrl } from '../lib/remoteDeskApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { Button, Card, Input } from './ui/primitives';
 
@@ -27,6 +28,8 @@ export function SignInModal({ open, onClose }: SignInModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [backendUrlInput, setBackendUrlInput] = useState(() => getApiBaseUrl());
+  const [testingBackend, setTestingBackend] = useState(false);
 
   if (!open) return null;
 
@@ -174,7 +177,7 @@ export function SignInModal({ open, onClose }: SignInModalProps) {
         </div>
 
         {visibleError && (
-          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-[#D32027] space-y-1.5">
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-[#D32027] space-y-2">
             <p>{visibleError}</p>
             {visibleError.includes('Authorized domains') && firebaseConfig.projectId && (
               <a
@@ -186,6 +189,53 @@ export function SignInModal({ open, onClose }: SignInModalProps) {
                 <span>Open Firebase Authorized Domains ({firebaseConfig.projectId})</span>
                 <ExternalLink className="h-3 w-3" />
               </a>
+            )}
+            {visibleError.includes('Backend API (/api) returned 404') && (
+              <div className="pt-2 border-t border-red-200 space-y-1.5">
+                <label className="block text-[11px] font-semibold text-neutral-800">
+                  Connect External Backend URL (optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="url"
+                    value={backendUrlInput}
+                    onChange={(e) => setBackendUrlInput(e.target.value)}
+                    placeholder="https://your-backend-service.run.app"
+                    className="h-8 text-xs bg-white"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={testingBackend || !backendUrlInput.trim()}
+                    className="h-8 shrink-0"
+                    onClick={async () => {
+                      setTestingBackend(true);
+                      try {
+                        const base = setRuntimeApiBaseUrl(backendUrlInput);
+                        const res = await fetch(`${base}/api/health`, {
+                          credentials: 'include',
+                        });
+                        if (!res.ok) {
+                          throw new Error(`Health check returned HTTP ${res.status}`);
+                        }
+                        setFormError(null);
+                        toast.success('Connected to backend server. You can sign in now.');
+                      } catch (err) {
+                        toast.error(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to reach backend /api/health.'
+                        );
+                      } finally {
+                        setTestingBackend(false);
+                      }
+                    }}
+                  >
+                    {testingBackend ? 'Checking...' : 'Connect'}
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
         )}

@@ -71,9 +71,16 @@ import {
 } from '../security.ts';
 import { getIO } from '../signaling/socket.ts';
 
-const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'session-files');
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const UPLOAD_BASE_DIR = IS_SERVERLESS
+  ? path.join('/tmp', 'vetiva-helpdesk', 'uploads')
+  : path.resolve(process.cwd(), 'uploads');
+
+const UPLOAD_DIR = path.join(UPLOAD_BASE_DIR, 'session-files');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-const TICKET_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'ticket-files');
+const TICKET_UPLOAD_DIR = path.join(UPLOAD_BASE_DIR, 'ticket-files');
 fs.mkdirSync(TICKET_UPLOAD_DIR, { recursive: true });
 
 const upload = multer({
@@ -1285,6 +1292,10 @@ export function createApiRouter() {
       res.json({ settings });
     }
   );
+
+  router.use((_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
 
   return router;
 }

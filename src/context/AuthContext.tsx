@@ -20,8 +20,8 @@ import {
   googleAuthProvider,
 } from '../lib/firebase';
 import {
-  API_BASE_URL,
   fetchCurrentSessionApi,
+  getApiBaseUrl,
   getApiUrl,
   loginWithPasswordApi,
   notifyLogout,
@@ -202,11 +202,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1500,
       };
-      const nextSocket = API_BASE_URL
-        ? io(API_BASE_URL, socketOptions)
+      const baseApiUrl = getApiBaseUrl();
+      const nextSocket = baseApiUrl
+        ? io(baseApiUrl, socketOptions)
         : io(socketOptions);
 
+      let consecutiveConnectErrors = 0;
       nextSocket.on('connect', () => {
+        consecutiveConnectErrors = 0;
         setConnectionState('ready');
       });
 
@@ -214,8 +217,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setConnectionState('disconnected');
       });
 
-      nextSocket.on('connect_error', async () => {
+      nextSocket.on('connect_error', async (err) => {
+        consecutiveConnectErrors += 1;
         setConnectionState('disconnected');
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          consecutiveConnectErrors >= 3 &&
+          !baseApiUrl &&
+          (msg.includes('404') || msg.includes('xhr poll error'))
+        ) {
+          nextSocket.io.opts.reconnection = false;
+          nextSocket.disconnect();
+          return;
+        }
         const refreshed = await getFreshToken(true).catch(() => null);
         if (refreshed) {
           nextSocket.auth = { token: refreshed };

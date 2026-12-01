@@ -20,14 +20,37 @@ export type ApiFetchFn = <T = unknown>(
   init?: RequestInit
 ) => Promise<T>;
 
-export const API_BASE_URL = String(
+const BUILD_API_BASE_URL = String(
   import.meta.env.VITE_API_BASE_URL || ''
 ).replace(/\/+$/, '');
 
+let runtimeApiBaseUrl = BUILD_API_BASE_URL;
+
+export const API_BASE_URL = BUILD_API_BASE_URL;
+
+export function getApiBaseUrl(): string {
+  return runtimeApiBaseUrl;
+}
+
+export function setRuntimeApiBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    runtimeApiBaseUrl = BUILD_API_BASE_URL;
+    return runtimeApiBaseUrl;
+  }
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Backend URL must use https:// or http://.');
+  }
+  runtimeApiBaseUrl = parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname).replace(/\/+$/, '');
+  return runtimeApiBaseUrl;
+}
+
 export function getApiUrl(path: string): string {
-  if (!API_BASE_URL) return path;
   if (/^https?:\/\//i.test(path)) return path;
-  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 export async function syncAuthenticatedProfile(

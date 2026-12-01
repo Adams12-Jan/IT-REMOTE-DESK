@@ -1,7 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
 import { adminAuth } from '../../lib/firebase-admin.ts';
 import type { UserProfile } from '../../types/remoteDesk.ts';
-import { getAuthTokenSecret, getUserByEmail, getUserByUid } from '../db.ts';
+import {
+  getAuthTokenSecret,
+  getUserByEmail,
+  getUserByUid,
+  syncAuthenticatedUserAndDevice,
+} from '../db.ts';
 import { verifySessionToken } from '../security.ts';
 
 export const SESSION_COOKIE_NAME = 'vrd_session';
@@ -38,6 +43,10 @@ export function parseCookieValue(
   return null;
 }
 
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
 export async function verifyBearerToken(
   token: string
 ): Promise<VerifiedTokenUser> {
@@ -47,7 +56,17 @@ export async function verifyBearerToken(
       throw new Error('Invalid or expired session token.');
     }
     const existing = getUserByUid(claims.uid) || getUserByEmail(claims.email);
-    if (!existing || !existing.isActive) {
+    if (!existing) {
+      if (IS_SERVERLESS) {
+        return {
+          uid: claims.uid,
+          email: claims.email,
+          displayName: claims.displayName,
+        };
+      }
+      throw new Error('User account is inactive or missing.');
+    }
+    if (!existing.isActive) {
       throw new Error('User account is inactive or missing.');
     }
     return {
@@ -104,8 +123,20 @@ export const requireProfile = async (
   if (!req.authUser) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
-  const profile =
+  let profile =
     getUserByUid(req.authUser.uid) || getUserByEmail(req.authUser.email);
+  if (!profile && IS_SERVERLESS) {
+    try {
+      profile = syncAuthenticatedUserAndDevice({
+        uid: req.authUser.uid,
+        email: req.authUser.email,
+        displayName: req.authUser.displayName,
+        userAgent: String(req.headers['user-agent'] || ''),
+      }).user;
+    } catch {
+      profile = null;
+    }
+  }
   if (!profile) {
     return res.status(403).json({ error: 'User profile is not synced yet.' });
   }
